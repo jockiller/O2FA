@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseGoogleMigrationUri } from './migration';
+import { createGoogleMigrationUri, parseGoogleMigrationUri } from './migration';
 
 describe('Google Authenticator migration', () => {
   it('decodes TOTP accounts from a protobuf migration payload', async () => {
@@ -19,5 +19,33 @@ describe('Google Authenticator migration', () => {
 
   it('rejects malformed migration data', async () => {
     await expect(parseGoogleMigrationUri('otpauth-migration://offline?data=not-valid')).rejects.toThrow('无法解析');
+  });
+
+  it('encodes multiple accounts into one Google Authenticator migration URI', async () => {
+    const uri = createGoogleMigrationUri([
+      {
+        id: 'one', issuer: 'Example', account: 'alice@example.com', secret: 'JBSWY3DPEE',
+        algorithm: 'SHA1', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
+      },
+      {
+        id: 'two', issuer: 'Work', account: 'bob@example.com', secret: 'JBSWY3DPEHPK3PXP',
+        algorithm: 'SHA256', digits: 8, period: 30, notes: '', keywords: [], createdAt: 2,
+      },
+    ]);
+
+    expect(uri).toMatch(/^otpauth-migration:\/\/offline\?data=/);
+    await expect(parseGoogleMigrationUri(uri)).resolves.toEqual({
+      warnings: [],
+      accounts: [
+        {
+          issuer: 'Example', account: 'alice@example.com', secret: 'JBSWY3DPEE',
+          algorithm: 'SHA1', digits: 6, period: 30,
+        },
+        {
+          issuer: 'Work', account: 'bob@example.com', secret: 'JBSWY3DPEHPK3PXP',
+          algorithm: 'SHA256', digits: 8, period: 30,
+        },
+      ],
+    });
   });
 });

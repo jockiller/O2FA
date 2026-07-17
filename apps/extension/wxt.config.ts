@@ -4,7 +4,7 @@ export default defineConfig({
   outDir: 'dist',
   modules: ['@wxt-dev/module-vue'],
   manifest: () => {
-    const googleClientId = process.env.WXT_GOOGLE_CLIENT_ID?.trim();
+    const extensionKey = process.env.WXT_EXTENSION_KEY?.trim();
     return {
       name: 'O2FA',
       description: 'A private, local-first two-factor authenticator.',
@@ -15,12 +15,7 @@ export default defineConfig({
         'https://www.googleapis.com/*',
       ],
       optional_host_permissions: ['https://*/*', 'http://*/*'],
-      ...(googleClientId ? {
-        oauth2: {
-          client_id: googleClientId,
-          scopes: ['https://www.googleapis.com/auth/drive.appdata'],
-        },
-      } : {}),
+      ...(extensionKey ? { key: extensionKey } : {}),
       icons: {
         16: 'icons/icon-16.png',
         32: 'icons/icon-32.png',

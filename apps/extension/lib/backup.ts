@@ -1,18 +1,7 @@
-export type BackupProvider = 'google-drive' | 's3' | 'webdav';
+export type BackupProvider = 'google-drive' | 'webdav';
 
 export interface GoogleDriveBackupConfig {
   provider: 'google-drive';
-}
-
-export interface S3BackupConfig {
-  provider: 's3';
-  endpoint: string;
-  region: string;
-  bucket: string;
-  objectKey: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  pathStyle: boolean;
 }
 
 export interface WebDavBackupConfig {
@@ -20,10 +9,13 @@ export interface WebDavBackupConfig {
   url: string;
   username: string;
   password: string;
+  folder: string;
+  /** Retained internally only for locating backups created before versioned files. */
   fileName: string;
+  autoBackup: boolean;
 }
 
-export type BackupProviderConfig = GoogleDriveBackupConfig | S3BackupConfig | WebDavBackupConfig;
+export type BackupProviderConfig = GoogleDriveBackupConfig | WebDavBackupConfig;
 export type BackupProfiles = Partial<Record<BackupProvider, BackupProviderConfig>>;
 
 export interface BackupMetadata {
@@ -31,11 +23,19 @@ export interface BackupMetadata {
   size?: number;
 }
 
+export interface RemoteBackupFile extends BackupMetadata {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export const DEFAULT_BACKUP_PROVIDER: BackupProvider = 'google-drive';
 export const DEFAULT_BACKUP_FILE = 'o2fa-backup-v1.json';
+export const DEFAULT_BACKUP_FOLDER = 'o2fa';
+export const VERSIONED_BACKUP_PREFIX = 'o2fa-backup';
 
 export function isBackupProvider(value: unknown): value is BackupProvider {
-  return value === 'google-drive' || value === 's3' || value === 'webdav';
+  return value === 'google-drive' || value === 'webdav';
 }
 
 function cleanUrl(value: unknown): string {
@@ -54,29 +54,28 @@ function cleanPath(value: unknown, fallback: string): string {
   return value.trim().replace(/^\/+/, '') || fallback;
 }
 
+function cleanFolder(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\\/g, '/').split('/')
+    .filter((segment) => segment && segment !== '.' && segment !== '..')
+    .join('/');
+}
+
 export function normalizeBackupConfig(value: unknown): BackupProviderConfig | null {
   if (!value || typeof value !== 'object') return null;
   const config = value as Record<string, unknown>;
   if (config.provider === 'google-drive') return { provider: 'google-drive' };
-  if (config.provider === 's3') {
-    return {
-      provider: 's3',
-      endpoint: cleanUrl(config.endpoint),
-      region: typeof config.region === 'string' ? config.region.trim() || 'us-east-1' : 'us-east-1',
-      bucket: typeof config.bucket === 'string' ? config.bucket.trim() : '',
-      objectKey: cleanPath(config.objectKey, DEFAULT_BACKUP_FILE),
-      accessKeyId: typeof config.accessKeyId === 'string' ? config.accessKeyId.trim() : '',
-      secretAccessKey: typeof config.secretAccessKey === 'string' ? config.secretAccessKey.trim() : '',
-      pathStyle: config.pathStyle !== false,
-    };
-  }
   if (config.provider === 'webdav') {
+    const legacyPath = cleanPath(config.fileName, DEFAULT_BACKUP_FILE);
+    const separator = legacyPath.lastIndexOf('/');
     return {
       provider: 'webdav',
       url: cleanUrl(config.url),
       username: typeof config.username === 'string' ? config.username.trim() : '',
       password: typeof config.password === 'string' ? config.password : '',
-      fileName: cleanPath(config.fileName, DEFAULT_BACKUP_FILE),
+      folder: cleanFolder(config.folder) || cleanFolder(separator < 0 ? '' : legacyPath.slice(0, separator)),
+      fileName: separator < 0 ? legacyPath : legacyPath.slice(separator + 1),
+      autoBackup: config.autoBackup === true,
     };
   }
   return null;
@@ -86,31 +85,49 @@ export function normalizeBackupProfiles(value: unknown): BackupProfiles {
   if (!value || typeof value !== 'object') return {};
   const stored = value as Record<string, unknown>;
   const profiles: BackupProfiles = {};
-  for (const provider of ['google-drive', 's3', 'webdav'] as const) {
+  for (const provider of ['google-drive', 'webdav'] as const) {
     const config = normalizeBackupConfig(stored[provider]);
     if (config?.provider === provider) profiles[provider] = config;
   }
   return profiles;
 }
 
-export function backupTargetUrl(config: S3BackupConfig | WebDavBackupConfig): string {
-  if (config.provider === 'webdav') {
-    if (!config.url) throw new Error('WebDAV URL is required');
-    return `${config.url.replace(/\/$/, '')}/${config.fileName.split('/').map(encodeURIComponent).join('/')}`;
-  }
-
-  if (!config.endpoint || !config.bucket) throw new Error('S3 endpoint and bucket are required');
-  const endpoint = new URL(config.endpoint);
-  const key = config.objectKey.split('/').map(encodeURIComponent).join('/');
-  if (config.pathStyle) {
-    endpoint.pathname = `${endpoint.pathname.replace(/\/$/, '')}/${encodeURIComponent(config.bucket)}/${key}`;
-  } else {
-    endpoint.hostname = `${config.bucket}.${endpoint.hostname}`;
-    endpoint.pathname = `${endpoint.pathname.replace(/\/$/, '')}/${key}`;
-  }
-  return endpoint.toString();
+export function backupTargetUrl(config: WebDavBackupConfig): string {
+  if (!config.url) throw new Error('WebDAV URL is required');
+  const path = [config.folder, config.fileName].filter(Boolean).flatMap((part) => part.split('/')).map(encodeURIComponent).join('/');
+  return `${config.url.replace(/\/$/, '')}/${path}`;
 }
 
-export function permissionOrigin(config: S3BackupConfig | WebDavBackupConfig): string {
+export function backupVersionFileName(createdAt: number): string {
+  const date = new Date(createdAt);
+  if (!Number.isFinite(date.getTime())) throw new Error('Backup date is invalid');
+  const timestamp = date.toISOString()
+    .replace(/[-:]/g, '')
+    .replace('T', '-')
+    .replace('Z', '')
+    .replace('.', '-');
+  return `${VERSIONED_BACKUP_PREFIX}-${timestamp}.json`;
+}
+
+export function backupVersionCreatedAt(fileName: string): number | undefined {
+  const match = fileName.match(/^o2fa-backup(?:-v1)?-(\d{8})-(\d{6})-(\d{3})\.json$/i);
+  if (!match) return undefined;
+  const [, day, time, millis] = match;
+  const iso = `${day!.slice(0, 4)}-${day!.slice(4, 6)}-${day!.slice(6, 8)}T${time!.slice(0, 2)}:${time!.slice(2, 4)}:${time!.slice(4, 6)}.${millis}Z`;
+  const createdAt = Date.parse(iso);
+  return Number.isFinite(createdAt) ? createdAt : undefined;
+}
+
+export function backupDirectoryUrl(config: WebDavBackupConfig): string {
+  const path = config.folder.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  return `${config.url.replace(/\/$/, '')}/${path}${path ? '/' : ''}`;
+}
+
+export function backupVersionTargetUrl(config: WebDavBackupConfig, fileName: string): string {
+  if (fileName.includes('/') || fileName.includes('\\')) throw new Error('Backup file name is invalid');
+  return `${backupDirectoryUrl(config)}${encodeURIComponent(fileName)}`;
+}
+
+export function permissionOrigin(config: WebDavBackupConfig): string {
   return `${new URL(backupTargetUrl(config)).origin}/*`;
 }

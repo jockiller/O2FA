@@ -292,8 +292,8 @@ export async function importVaultBackup(value: unknown, password: string): Promi
   const envelope = validateVaultBackup(value);
   const key = await deriveKey(password, fromBase64(envelope.vault.salt), envelope.vault.iterations);
   const accounts = await decrypt(envelope.vault, key);
-  await browser.storage.local.set({ [VAULT_KEY]: { ...envelope.vault } });
   await browser.storage.local.remove(BACKUP_PROFILES_KEY);
+  await browser.storage.local.set({ [VAULT_KEY]: { ...envelope.vault } });
   await lockVault();
   return accounts;
 }

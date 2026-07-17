@@ -7,8 +7,8 @@ import {
   ChevronLeft,
   Clipboard,
   Cloud,
-  Database,
   Download,
+  FileJson,
   FileImage,
   FolderSync,
   KeyRound,
@@ -17,6 +17,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  QrCode,
   RotateCcw,
   RefreshCw,
   Save,
@@ -30,7 +31,9 @@ import {
 } from 'lucide-vue-next';
 import { browser } from 'wxt/browser';
 import { fillOtpInPage, type FillResult } from '../../lib/autofill';
+import { buildPlaintextExport, plaintextExportFilename } from '../../lib/export';
 import { resolveLocale, translate, type TranslationKey, type TranslationParams } from '../../lib/i18n';
+import { createGoogleMigrationUri } from '../../lib/migration';
 import { generateTotp, secondsRemaining } from '../../lib/otp';
 import { parseOtpAuthUri, parseOtpImport, toOtpAuthUri, type ParsedOtpImport } from '../../lib/otpauth';
 import { createQrDataUrl, decodeQrImage } from '../../lib/qr';
@@ -40,12 +43,12 @@ import { matchScore, matchesSearch, pageKeywords, parsePageUrl, suggestedKeyword
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type AppSettings, type LockMode } from '../../lib/settings';
 import {
   DEFAULT_BACKUP_FILE,
+  DEFAULT_BACKUP_FOLDER,
   normalizeBackupProfiles,
   permissionOrigin,
   type BackupProfiles,
   type BackupProvider,
   type BackupProviderConfig,
-  type S3BackupConfig,
   type WebDavBackupConfig,
 } from '../../lib/backup';
 import {
@@ -61,7 +64,8 @@ import {
 
 type Phase = 'boot' | 'setup' | 'locked' | 'ready';
 type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
-type Modal = 'none' | 'camera' | 'export' | 'delete';
+type Modal = 'none' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-delete';
+const POPUP_STATE_KEY = 'o2fa.popupState';
 
 const phase = ref<Phase>('boot');
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
@@ -80,6 +84,8 @@ const messageKind = ref<'ok' | 'error'>('ok');
 const activeTabId = ref<number>();
 const activeTabUrl = ref<string>();
 const exportAccount = ref<OtpAccount>();
+const exportAccounts = ref<OtpAccount[]>([]);
+const exportingMigration = ref(false);
 const deletingAccount = ref<OtpAccount>();
 const exportImage = ref('');
 const pendingAccounts = ref<ParsedOtpAccount[]>([]);
@@ -91,13 +97,17 @@ const googleConfigured = ref(false);
 const backupConfigLocked = ref(false);
 const backupProfiles = ref<BackupProfiles>({});
 const lastBackup = ref('');
-const restoreOpen = ref(false);
+const backupManagerOpen = ref(false);
 const restorePassword = ref('');
+const backupVersions = ref<Array<{ id: string; createdAt: number }>>([]);
+const selectedBackupVersion = ref('');
+const deletingBackupVersion = ref('');
 const fileInput = ref<HTMLInputElement>();
 const videoElement = ref<HTMLVideoElement>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let clockTimer: ReturnType<typeof setInterval> | undefined;
 let cameraControls: { stop: () => void } | undefined;
+let popupStateReady = false;
 
 interface BackupResponse {
   ok: boolean;
@@ -106,28 +116,21 @@ interface BackupResponse {
   locked?: boolean;
   profiles?: BackupProfiles;
   metadata?: { modifiedTime?: string } | null;
+  version?: { id: string; createdAt: number };
+  versions?: Array<{ id: string; createdAt: number }>;
   restoredAccounts?: number;
   error?: string;
   code?: string;
 }
-
-const s3Form = reactive<S3BackupConfig>({
-  provider: 's3',
-  endpoint: '',
-  region: 'us-east-1',
-  bucket: '',
-  objectKey: DEFAULT_BACKUP_FILE,
-  accessKeyId: '',
-  secretAccessKey: '',
-  pathStyle: true,
-});
 
 const webDavForm = reactive<WebDavBackupConfig>({
   provider: 'webdav',
   url: '',
   username: '',
   password: '',
+  folder: DEFAULT_BACKUP_FOLDER,
   fileName: DEFAULT_BACKUP_FILE,
+  autoBackup: false,
 });
 
 const addForm = reactive({
@@ -141,10 +144,21 @@ const addForm = reactive({
   keywords: '',
 });
 
+interface PopupSessionState {
+  view: View;
+  editingId?: string;
+  search: string;
+  addForm?: typeof addForm;
+  pendingAccounts?: ParsedOtpAccount[];
+  pendingWarnings?: string[];
+  pendingKeyword?: string;
+  webDavForm?: WebDavBackupConfig;
+  backupManagerOpen?: boolean;
+}
+
 const page = computed(() => parsePageUrl(activeTabUrl.value));
 const locale = computed(() => resolveLocale(settings.value.language, browser.i18n.getUILanguage()));
 const tr = (key: TranslationKey, params?: TranslationParams) => translate(locale.value, key, params);
-const pageLabel = computed(() => page.value?.hostname ?? tr('list.pageUnavailable'));
 const editingAccount = computed(() => accounts.value.find((account) => account.id === editingId.value));
 const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
 const trashedAccounts = computed(() => accounts.value.filter((account) => account.deletedAt));
@@ -176,9 +190,63 @@ async function initialize() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     activeTabId.value = tab?.id;
     activeTabUrl.value = tab?.url;
+    if (phase.value === 'ready') await restorePopupState();
+    popupStateReady = phase.value === 'ready';
   } catch (error) {
     phase.value = 'locked';
     notify(localizedError(error, 'toast.initFailed'), 'error');
+  }
+}
+
+async function persistPopupState(): Promise<void> {
+  if (!popupStateReady || phase.value !== 'ready') return;
+  const state: PopupSessionState = {
+    view: view.value,
+    search: search.value,
+    ...(view.value === 'account' ? {
+      ...(editingId.value ? { editingId: editingId.value } : {}),
+      addForm: { ...addForm },
+    } : {}),
+    ...(view.value === 'bulk' ? {
+      pendingAccounts: pendingAccounts.value,
+      pendingWarnings: pendingWarnings.value,
+      pendingKeyword: pendingKeyword.value,
+    } : {}),
+    ...(view.value === 'settings' ? {
+      webDavForm: { ...webDavForm },
+      backupManagerOpen: backupManagerOpen.value,
+    } : {}),
+  };
+  await browser.storage.session.set({ [POPUP_STATE_KEY]: state });
+}
+
+async function restorePopupState(): Promise<void> {
+  const stored = await browser.storage.session.get(POPUP_STATE_KEY);
+  const state = stored[POPUP_STATE_KEY] as Partial<PopupSessionState> | undefined;
+  if (!state || typeof state !== 'object') return;
+  if (typeof state.search === 'string') search.value = state.search;
+
+  if (state.view === 'account' && state.addForm && typeof state.addForm === 'object') {
+    const editId = typeof state.editingId === 'string' && accounts.value.some((account) => account.id === state.editingId)
+      ? state.editingId
+      : undefined;
+    editingId.value = editId;
+    Object.assign(addForm, state.addForm);
+    view.value = 'account';
+  } else if (state.view === 'bulk' && Array.isArray(state.pendingAccounts) && state.pendingAccounts.length) {
+    pendingAccounts.value = state.pendingAccounts;
+    pendingWarnings.value = Array.isArray(state.pendingWarnings) ? state.pendingWarnings : [];
+    pendingKeyword.value = typeof state.pendingKeyword === 'string' ? state.pendingKeyword : '';
+    view.value = 'bulk';
+  } else if (state.view === 'settings') {
+    await openSettings();
+    if (state.webDavForm && typeof state.webDavForm === 'object') Object.assign(webDavForm, state.webDavForm);
+    if (state.backupManagerOpen) {
+      backupManagerOpen.value = true;
+      await backupRequest('backup:versions');
+    }
+  } else if (state.view === 'trash') {
+    view.value = 'trash';
   }
 }
 
@@ -253,6 +321,8 @@ async function submitPassword() {
 }
 
 async function lock() {
+  popupStateReady = false;
+  await browser.storage.session.remove(POPUP_STATE_KEY);
   await lockVault();
   accounts.value = [];
   codes.value = {};
@@ -470,9 +540,38 @@ async function associateCurrentDomain(account: OtpAccount) {
 }
 
 async function openExport(account: OtpAccount) {
+  exportAccounts.value = [account];
   exportAccount.value = account;
+  exportingMigration.value = false;
   exportImage.value = await createQrDataUrl(toOtpAuthUri(account));
   modal.value = 'export';
+}
+
+async function openAllQrExport() {
+  if (!activeAccounts.value.length) return;
+  exportAccounts.value = [...activeAccounts.value];
+  exportAccount.value = activeAccounts.value[0];
+  exportingMigration.value = true;
+  exportImage.value = await createQrDataUrl(createGoogleMigrationUri(activeAccounts.value), 640);
+  modal.value = 'export';
+}
+
+function openPlaintextExport() {
+  if (!activeAccounts.value.length) return;
+  modal.value = 'plaintext-export';
+}
+
+function downloadPlaintextFile() {
+  const now = Date.now();
+  const contents = JSON.stringify(buildPlaintextExport(activeAccounts.value, now), null, 2);
+  const url = URL.createObjectURL(new Blob([contents], { type: 'application/json;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = plaintextExportFilename(now);
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  closeModal();
+  notify(tr('export.fileSuccess'));
 }
 
 function openDelete(account: OtpAccount) {
@@ -524,9 +623,7 @@ async function openSettings() {
     googleConfigured.value = Boolean(response.googleConfigured);
     backupConfigLocked.value = Boolean(response.locked);
     backupProfiles.value = normalizeBackupProfiles(response.profiles);
-    const s3 = backupProfiles.value.s3;
     const webdav = backupProfiles.value.webdav;
-    if (s3?.provider === 's3') Object.assign(s3Form, s3);
     if (webdav?.provider === 'webdav') Object.assign(webDavForm, webdav);
     await refreshBackupStatus();
   } catch {
@@ -554,17 +651,13 @@ async function updateLockMode(lockMode: LockMode) {
 }
 
 function currentBackupConfig(): BackupProviderConfig {
-  if (settings.value.backupProvider === 's3') return { ...s3Form };
   if (settings.value.backupProvider === 'webdav') return { ...webDavForm };
   return { provider: 'google-drive' };
 }
 
 const backupConfigValid = computed(() => {
   if (settings.value.backupProvider === 'google-drive') return googleConfigured.value;
-  if (settings.value.backupProvider === 's3') {
-    return Boolean(s3Form.endpoint && s3Form.region && s3Form.bucket && s3Form.objectKey && s3Form.accessKeyId && s3Form.secretAccessKey);
-  }
-  return Boolean(webDavForm.url && webDavForm.fileName);
+  return Boolean(webDavForm.url);
 });
 
 async function refreshBackupStatus() {
@@ -579,8 +672,11 @@ async function refreshBackupStatus() {
 async function selectBackupProvider(provider: BackupProvider) {
   settings.value = await saveSettings({ backupProvider: provider });
   lastBackup.value = '';
-  restoreOpen.value = false;
+  backupManagerOpen.value = false;
   restorePassword.value = '';
+  backupVersions.value = [];
+  selectedBackupVersion.value = '';
+  deletingBackupVersion.value = '';
   await refreshBackupStatus();
 }
 
@@ -595,7 +691,11 @@ async function ensureBackupPermission(config: BackupProviderConfig): Promise<boo
   }
 }
 
-async function backupRequest(type: 'backup:connect' | 'backup:upload' | 'backup:restore' | 'backup:disconnect', password?: string) {
+async function backupRequest(
+  type: 'backup:connect' | 'backup:upload' | 'backup:versions' | 'backup:restore' | 'backup:delete-version' | 'backup:disconnect' | 'backup:auto:set',
+  password?: string,
+  versionId?: string,
+) {
   settingsBusy.value = type;
   try {
     const config = currentBackupConfig();
@@ -605,24 +705,61 @@ async function backupRequest(type: 'backup:connect' | 'backup:upload' | 'backup:
       provider: settings.value.backupProvider,
       config,
       ...(password ? { password } : {}),
+      ...(versionId ? { versionId } : {}),
     }) as BackupResponse;
     if (!response.ok) {
       if (response.code === 'backup_not_found') throw new Error(tr('backup.noBackup'));
       if (response.code === 'google_not_configured') throw new Error(tr('backup.googleNotConfigured'));
       if (response.code === 'not_configured') throw new Error(tr('backup.notConfigured'));
-      if (response.code?.startsWith('oauth_') || response.code === 'token_exchange_failed') throw new Error(tr('backup.signInFailed'));
+      if (response.code === 'oauth_client_mismatch') throw new Error(tr('backup.oauthClientMismatch', { id: browser.runtime.id }));
+      if (response.code === 'oauth_scope_missing') throw new Error(tr('backup.oauthScopeMissing'));
+      if (response.code === 'edge_web_client_required') throw new Error(tr('backup.edgeWebClientRequired', { redirect: browser.identity.getRedirectURL('google') }));
+      if (response.code?.startsWith('oauth_') || response.code === 'token_exchange_failed') throw new Error(response.error || tr('backup.signInFailed'));
       if (response.error === '密码错误或本地仓库已损坏') throw new Error(tr('error.invalidPasswordOrVault'));
       if (response.error === '本地仓库已锁定') throw new Error(tr('settings.unlockFirst'));
-      throw new Error(type === 'backup:restore' ? tr('backup.restoreFailed') : tr('backup.failed'));
+      if (config.provider === 'google-drive' && response.error) throw new Error(response.error);
+      throw new Error(type === 'backup:restore' || type === 'backup:versions' ? tr('backup.restoreFailed') : tr('backup.failed'));
     }
     backupConnected.value = Boolean(response.connected);
-    if (response.metadata?.modifiedTime) lastBackup.value = response.metadata.modifiedTime;
+    if (response.version) lastBackup.value = new Date(response.version.createdAt).toISOString();
+    else if (response.metadata?.modifiedTime) lastBackup.value = response.metadata.modifiedTime;
+    if (type === 'backup:versions') {
+      backupVersions.value = response.versions ?? [];
+      if (!backupVersions.value.length) throw new Error(tr('backup.noBackup'));
+    }
     if (type === 'backup:connect') notify(tr('backup.connected'));
-    if (type === 'backup:upload') notify(tr('backup.success'));
+    if (type === 'backup:upload') {
+      if (response.version && backupManagerOpen.value) {
+        backupVersions.value = [
+          response.version,
+          ...backupVersions.value.filter((item) => item.id !== response.version!.id),
+        ];
+      }
+      notify(tr('backup.success', {
+        version: response.version ? formatBackupVersion(response.version.createdAt) : '',
+      }));
+    }
     if (type === 'backup:disconnect') notify(tr('backup.disconnectSuccess'));
-    if (type === 'backup:restore') {
-      restoreOpen.value = false;
+    if (type === 'backup:delete-version') {
+      backupVersions.value = response.versions ?? [];
+      deletingBackupVersion.value = '';
+      modal.value = 'none';
+      selectedBackupVersion.value = '';
       restorePassword.value = '';
+      lastBackup.value = backupVersions.value[0]
+        ? new Date(backupVersions.value[0].createdAt).toISOString()
+        : '';
+      notify(tr('backup.deleteVersionSuccess'));
+    }
+    if (type === 'backup:auto:set') notify(tr(config.provider !== 'google-drive' && config.autoBackup ? 'backup.autoEnabled' : 'backup.autoDisabled'));
+    if (type === 'backup:restore') {
+      popupStateReady = false;
+      await browser.storage.session.remove(POPUP_STATE_KEY);
+      backupManagerOpen.value = false;
+      restorePassword.value = '';
+      backupVersions.value = [];
+      selectedBackupVersion.value = '';
+      modal.value = 'none';
       phase.value = 'locked';
       accounts.value = [];
       codes.value = {};
@@ -630,10 +767,59 @@ async function backupRequest(type: 'backup:connect' | 'backup:upload' | 'backup:
       notify(tr('backup.restoredAccounts', { count: response.restoredAccounts ?? 0 }));
     }
   } catch (error) {
-    notify(error instanceof Error ? error.message : tr(type === 'backup:restore' ? 'backup.restoreFailed' : 'backup.failed'), 'error');
+    if (type === 'backup:versions') backupManagerOpen.value = false;
+    notify(error instanceof Error ? error.message : tr(type === 'backup:restore' || type === 'backup:versions' ? 'backup.restoreFailed' : 'backup.failed'), 'error');
   } finally {
     settingsBusy.value = '';
   }
+}
+
+async function toggleBackupManager() {
+  if (backupManagerOpen.value) {
+    backupManagerOpen.value = false;
+    restorePassword.value = '';
+    backupVersions.value = [];
+    selectedBackupVersion.value = '';
+    deletingBackupVersion.value = '';
+    return;
+  }
+  backupManagerOpen.value = true;
+  await backupRequest('backup:versions');
+}
+
+function selectVersionToRestore(versionId: string) {
+  selectedBackupVersion.value = versionId;
+  deletingBackupVersion.value = '';
+  restorePassword.value = '';
+}
+
+function selectVersionToDelete(versionId: string) {
+  deletingBackupVersion.value = versionId;
+  selectedBackupVersion.value = '';
+  restorePassword.value = '';
+  modal.value = 'backup-delete';
+}
+
+function cancelVersionAction() {
+  deletingBackupVersion.value = '';
+  selectedBackupVersion.value = '';
+  restorePassword.value = '';
+}
+
+function backupVersionTime(versionId: string): string {
+  const version = backupVersions.value.find((item) => item.id === versionId);
+  return version ? formatBackupVersion(version.createdAt) : '';
+}
+
+function formatBackupVersion(createdAt: number): string {
+  return new Intl.DateTimeFormat(locale.value, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(createdAt));
 }
 
 function formatBackupTime(): string {
@@ -643,21 +829,29 @@ function formatBackupTime(): string {
 }
 
 function closeModal() {
+  if (modal.value === 'backup-delete' && settingsBusy.value === 'backup:delete-version') return;
   stopCamera();
   modal.value = 'none';
   exportImage.value = '';
   exportAccount.value = undefined;
+  exportAccounts.value = [];
+  exportingMigration.value = false;
   deletingAccount.value = undefined;
+  deletingBackupVersion.value = '';
 }
 
 function goToList() {
   stopCamera();
   modal.value = 'none';
   view.value = 'list';
-  restoreOpen.value = false;
+  backupManagerOpen.value = false;
   restorePassword.value = '';
+  backupVersions.value = [];
+  selectedBackupVersion.value = '';
+  deletingBackupVersion.value = '';
   settingsBusy.value = '';
   editingId.value = undefined;
+  resetAddForm();
   pendingAccounts.value = [];
   pendingWarnings.value = [];
   pendingKeyword.value = '';
@@ -669,12 +863,29 @@ watch(tick, async () => {
   await refreshCodes(tick.value);
 });
 
+watch(
+  () => ({
+    view: view.value,
+    editingId: editingId.value,
+    search: search.value,
+    addForm: { ...addForm },
+    pendingAccounts: pendingAccounts.value,
+    pendingWarnings: pendingWarnings.value,
+    pendingKeyword: pendingKeyword.value,
+    webDavForm: { ...webDavForm },
+    backupManagerOpen: backupManagerOpen.value,
+  }),
+  () => void persistPopupState(),
+  { deep: true },
+);
+
 onMounted(() => {
   initialize();
   clockTimer = setInterval(() => (tick.value = Date.now()), 1000);
 });
 
 onBeforeUnmount(() => {
+  void persistPopupState();
   clearInterval(clockTimer);
   clearTimeout(toastTimer);
   cameraControls?.stop();
@@ -713,27 +924,18 @@ onBeforeUnmount(() => {
           <div class="settings-notice"><ShieldCheck :size="15" />{{ tr('backup.encryptionNote') }}</div>
           <div class="provider-tabs" role="tablist">
             <button :class="{ active: settings.backupProvider === 'google-drive' }" @click="selectBackupProvider('google-drive')"><Cloud :size="15" />Google Drive</button>
-            <button :class="{ active: settings.backupProvider === 's3' }" @click="selectBackupProvider('s3')"><Database :size="15" />S3</button>
             <button :class="{ active: settings.backupProvider === 'webdav' }" @click="selectBackupProvider('webdav')"><FolderSync :size="15" />WebDAV</button>
           </div>
 
           <div v-if="settings.backupProvider === 'google-drive'" class="provider-form">
-            <div class="settings-notice" :class="{ warning: !googleConfigured }"><Cloud :size="15" />{{ tr(googleConfigured ? 'backup.googleReady' : 'backup.googleNotConfigured') }}</div>
-          </div>
-          <div v-else-if="settings.backupProvider === 's3'" class="provider-form form-grid">
-            <label class="full">{{ tr('backup.s3Endpoint') }}<input v-model="s3Form.endpoint" type="url" placeholder="https://s3.example.com" spellcheck="false" /></label>
-            <label>{{ tr('backup.s3Region') }}<input v-model="s3Form.region" placeholder="us-east-1" spellcheck="false" /></label>
-            <label>{{ tr('backup.s3Bucket') }}<input v-model="s3Form.bucket" placeholder="o2fa" spellcheck="false" /></label>
-            <label class="full">{{ tr('backup.filePath') }}<input v-model="s3Form.objectKey" spellcheck="false" /></label>
-            <label>{{ tr('backup.s3AccessKey') }}<input v-model="s3Form.accessKeyId" autocomplete="off" spellcheck="false" /></label>
-            <label>{{ tr('backup.s3SecretKey') }}<input v-model="s3Form.secretAccessKey" type="password" autocomplete="off" /></label>
-            <label class="check-row full"><input v-model="s3Form.pathStyle" type="checkbox" /><span>{{ tr('backup.s3PathStyle') }}</span></label>
+            <div v-if="!googleConfigured" class="settings-notice warning"><Cloud :size="15" />{{ tr('backup.googleNotConfigured') }}</div>
           </div>
           <div v-else class="provider-form form-grid">
-            <label class="full">{{ tr('backup.webdavUrl') }}<input v-model="webDavForm.url" type="url" placeholder="https://dav.example.com/backups" spellcheck="false" /></label>
+            <label class="full">{{ tr('backup.webdavUrl') }}<input v-model="webDavForm.url" type="url" placeholder="https://dav.example.com/dav" spellcheck="false" /></label>
             <label>{{ tr('backup.username') }}<input v-model="webDavForm.username" autocomplete="username" /></label>
             <label>{{ tr('backup.password') }}<input v-model="webDavForm.password" type="password" autocomplete="current-password" /></label>
-            <label class="full">{{ tr('backup.filePath') }}<input v-model="webDavForm.fileName" spellcheck="false" /></label>
+            <label class="full">{{ tr('backup.folder') }}<input v-model="webDavForm.folder" placeholder="o2fa" spellcheck="false" /><small>{{ tr('backup.folderHelp') }}</small></label>
+            <label class="check-row full"><input v-model="webDavForm.autoBackup" type="checkbox" :disabled="!backupConnected || Boolean(settingsBusy)" @change="backupRequest('backup:auto:set')" /><span>{{ tr('backup.autoOnChange') }}</span></label>
           </div>
           <div v-if="backupConfigLocked && settings.backupProvider !== 'google-drive'" class="settings-notice warning"><Lock :size="15" />{{ tr('backup.unlockToLoadConfig') }}</div>
           <div class="settings-drive-row"><span class="connection-state" :class="{ connected: backupConnected }"><i></i>{{ backupConnected ? tr('backup.connected') : tr('backup.notConnected') }}</span></div>
@@ -742,13 +944,32 @@ onBeforeUnmount(() => {
             <button v-if="!backupConnected" class="primary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="backupRequest('backup:connect')"><Cloud :size="15" />{{ tr('backup.connect') }}</button>
             <button v-else class="secondary" :disabled="Boolean(settingsBusy)" @click="backupRequest('backup:disconnect')"><X :size="15" />{{ tr('backup.disconnect') }}</button>
             <button class="primary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="backupRequest('backup:upload')"><RefreshCw :size="15" :class="{ spinning: settingsBusy === 'backup:upload' }" />{{ settingsBusy === 'backup:upload' ? tr('backup.inProgress') : tr('backup.backupNow') }}</button>
-            <button class="secondary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="restoreOpen = !restoreOpen"><RefreshCw :size="15" />{{ tr('backup.restore') }}</button>
+            <button v-if="backupConnected" class="secondary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="toggleBackupManager"><FolderSync :size="15" />{{ tr('backup.manage') }}</button>
           </div>
-          <div v-if="restoreOpen" class="inline-restore">
-            <strong>{{ tr('backup.confirmRestoreTitle') }}</strong><p>{{ tr('backup.confirmRestoreDescription') }}</p>
-            <label>{{ tr('backup.restorePassword') }}<input v-model="restorePassword" type="password" autocomplete="current-password" minlength="6" /></label>
-            <div class="settings-actions"><button class="secondary" @click="restoreOpen = false">{{ tr('common.cancel') }}</button><button class="danger-button" :disabled="restorePassword.length < 6 || Boolean(settingsBusy)" @click="backupRequest('backup:restore', restorePassword)">{{ settingsBusy === 'backup:restore' ? tr('backup.restoreInProgress') : tr('backup.confirmRestore') }}</button></div>
+          <div v-if="backupManagerOpen" class="backup-manager">
+            <div class="backup-manager-heading"><strong>{{ tr('backup.managerTitle') }}</strong><button class="icon-button" :title="tr('common.close')" :aria-label="tr('common.close')" @click="toggleBackupManager"><X :size="15" /></button></div>
+            <div v-if="backupVersions.length" class="backup-version-list">
+              <div v-for="version in backupVersions" :key="version.id" class="backup-version-row">
+                <div><strong>{{ formatBackupVersion(version.createdAt) }}</strong><small>{{ version.id }}</small></div>
+                <div class="backup-version-actions"><button class="secondary" :disabled="Boolean(settingsBusy)" @click="selectVersionToRestore(version.id)"><RotateCcw :size="14" />{{ tr('backup.restoreVersion') }}</button><button class="icon-button danger-icon" :title="tr('backup.deleteVersion')" :aria-label="tr('backup.deleteVersion')" :disabled="Boolean(settingsBusy)" @click="selectVersionToDelete(version.id)"><Trash2 :size="15" /></button></div>
+              </div>
+            </div>
+            <p v-else class="backup-manager-empty">{{ tr('backup.noVersions') }}</p>
+            <div v-if="selectedBackupVersion" class="inline-restore">
+              <strong>{{ tr('backup.confirmRestoreTitle') }}</strong><p>{{ tr('backup.confirmRestoreVersion', { version: backupVersionTime(selectedBackupVersion) }) }}</p>
+              <label>{{ tr('backup.restorePassword') }}<input v-model="restorePassword" type="password" autocomplete="current-password" minlength="6" /></label>
+              <div class="settings-actions"><button class="secondary" @click="cancelVersionAction">{{ tr('common.cancel') }}</button><button class="danger-button" :disabled="restorePassword.length < 6 || Boolean(settingsBusy)" @click="backupRequest('backup:restore', restorePassword, selectedBackupVersion)">{{ settingsBusy === 'backup:restore' ? tr('backup.restoreInProgress') : tr('backup.confirmRestore') }}</button></div>
+            </div>
           </div>
+        </section>
+
+        <section class="popup-settings-section export-settings">
+          <div class="popup-section-heading"><Download :size="18" /><div><strong>{{ tr('export.dataTitle') }}</strong><small>{{ tr('export.dataDescription') }}</small></div></div>
+          <div class="settings-actions export-actions">
+            <button class="secondary" :disabled="phase !== 'ready' || !activeAccounts.length" @click="openPlaintextExport"><FileJson :size="15" />{{ tr('export.fileButton') }}</button>
+            <button class="primary" :disabled="phase !== 'ready' || !activeAccounts.length" @click="openAllQrExport"><QrCode :size="15" />{{ tr('export.allQrButton') }}</button>
+          </div>
+          <small class="export-count">{{ tr('export.activeAccountCount', { count: activeAccounts.length }) }}</small>
         </section>
       </div>
     </section>
@@ -857,7 +1078,6 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <section class="context-bar"><Zap :size="14" /><span>{{ tr('list.match') }}</span><strong>{{ pageLabel }}</strong></section>
         <div class="search-box">
           <Search :size="17" />
           <input v-model="search" type="search" :placeholder="tr('list.searchPlaceholder')" :aria-label="tr('list.searchLabel')" />
@@ -900,10 +1120,16 @@ onBeforeUnmount(() => {
       </section>
 
       <section v-else-if="modal === 'export' && exportAccount" class="modal-panel export-panel" aria-modal="true" role="dialog">
-        <header class="modal-header"><div><h2>{{ tr('export.title') }}</h2><p>{{ exportAccount.issuer }} · {{ exportAccount.account }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
-        <div class="warning"><ShieldCheck :size="17" /><span>{{ tr('export.warning') }}</span></div>
-        <img :src="exportImage" :alt="tr('export.qrAlt')" class="export-qr" />
+        <header class="modal-header"><div><h2>{{ tr(exportingMigration ? 'export.allQrTitle' : 'export.title') }}</h2><p>{{ exportingMigration ? tr('export.activeAccountCount', { count: exportAccounts.length }) : `${exportAccount.issuer} · ${exportAccount.account}` }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning"><ShieldCheck :size="17" /><span>{{ tr(exportingMigration ? 'export.allQrWarning' : 'export.warning') }}</span></div>
+        <img :src="exportImage" :alt="tr(exportingMigration ? 'export.allQrAlt' : 'export.qrAlt')" class="export-qr" />
         <div class="modal-actions"><button class="primary" @click="closeModal">{{ tr('common.done') }}</button></div>
+      </section>
+
+      <section v-else-if="modal === 'plaintext-export'" class="modal-panel export-file-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('export.fileConfirmTitle') }}</h2><p>{{ tr('export.activeAccountCount', { count: activeAccounts.length }) }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning plaintext-warning"><AlertTriangle :size="17" /><span>{{ tr('export.fileWarning') }}</span></div>
+        <div class="modal-actions"><button class="secondary" @click="closeModal">{{ tr('common.cancel') }}</button><button class="danger-button" @click="downloadPlaintextFile"><Download :size="15" />{{ tr('export.fileConfirm') }}</button></div>
       </section>
 
       <section v-else-if="modal === 'delete' && deletingAccount" class="modal-panel delete-panel" aria-modal="true" role="dialog">
@@ -913,6 +1139,15 @@ onBeforeUnmount(() => {
           <button class="secondary" @click="closeModal">{{ tr('common.cancel') }}</button>
           <button class="danger-button" @click="permanentlyDelete(deletingAccount)"><Trash2 :size="15" />{{ tr('trash.deletePermanently') }}</button>
           <button v-if="!deletingAccount.deletedAt" class="primary" @click="moveToTrash(deletingAccount)"><Trash2 :size="15" />{{ tr('delete.moveToTrash') }}</button>
+        </div>
+      </section>
+
+      <section v-else-if="modal === 'backup-delete' && deletingBackupVersion" class="modal-panel delete-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('backup.deleteVersionTitle') }}</h2><p>{{ backupVersionTime(deletingBackupVersion) }}</p></div><button class="icon-button" :disabled="Boolean(settingsBusy)" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning"><Trash2 :size="17" /><span>{{ tr('backup.deleteVersionDescription', { version: backupVersionTime(deletingBackupVersion) }) }}</span></div>
+        <div class="modal-actions">
+          <button class="secondary" :disabled="Boolean(settingsBusy)" @click="closeModal">{{ tr('common.cancel') }}</button>
+          <button class="danger-button" :disabled="Boolean(settingsBusy)" @click="backupRequest('backup:delete-version', undefined, deletingBackupVersion)"><Trash2 :size="15" />{{ settingsBusy === 'backup:delete-version' ? tr('backup.deleteInProgress') : tr('backup.confirmDelete') }}</button>
         </div>
       </section>
     </div>

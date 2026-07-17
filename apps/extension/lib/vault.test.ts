@@ -101,7 +101,9 @@ describe('vault sessions and backups', () => {
       url: 'https://dav.example.com/backups',
       username: 'alice',
       password: 'webdav-secret',
+      folder: 'o2fa',
       fileName: 'o2fa.json',
+      autoBackup: true,
     };
     await saveBackupProfile(config);
 

@@ -13,9 +13,14 @@ import {
   GOOGLE_DRIVE_SCOPE,
   GoogleDriveError,
   buildDriveBackupListUrl,
+  buildDriveBackupVersionsListUrl,
   buildGoogleAuthorizationUrl,
+  buildGoogleImplicitAuthorizationUrl,
+  classifyChromeIdentityError,
   createCodeChallenge,
+  deleteGoogleDriveBackup,
   parseGoogleAuthorizationCallback,
+  parseGoogleTokenCallback,
   validateGoogleClientId,
 } from './google-drive';
 
@@ -39,6 +44,31 @@ describe('Google Drive OAuth', () => {
     expect(url.searchParams.get('code_challenge')).toBe('challenge');
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
     expect(url.searchParams.get('state')).toBe('expected-state');
+  });
+
+  it('builds and validates the token flow used by Edge', () => {
+    const redirectUri = 'https://extension-id.chromiumapp.org/google';
+    const url = new URL(buildGoogleImplicitAuthorizationUrl({
+      clientId: '123-web.apps.googleusercontent.com',
+      redirectUri,
+      state: 'expected-state',
+    }));
+    expect(url.searchParams.get('response_type')).toBe('token');
+    expect(url.searchParams.get('redirect_uri')).toBe(redirectUri);
+    expect(url.searchParams.get('prompt')).toBe('select_account');
+
+    const token = parseGoogleTokenCallback(
+      `${redirectUri}#access_token=token&expires_in=3600&state=expected-state&scope=${encodeURIComponent(GOOGLE_DRIVE_SCOPE)}`,
+      redirectUri,
+      'expected-state',
+    );
+    expect(token.accessToken).toBe('token');
+    expect(token.scope).toContain(GOOGLE_DRIVE_SCOPE);
+    expect(() => parseGoogleTokenCallback(
+      `${redirectUri}#access_token=token&state=expected-state&scope=openid`,
+      redirectUri,
+      'expected-state',
+    )).toThrowError(expect.objectContaining({ code: 'oauth_scope_missing' }));
   });
 
   it('validates the callback redirect and state before returning the code', () => {
@@ -70,6 +100,19 @@ describe('Google Drive OAuth', () => {
     );
     expect(() => validateGoogleClientId('https://example.com/client')).toThrow(GoogleDriveError);
   });
+
+  it('distinguishes an extension ID mismatch from user cancellation', () => {
+    expect(classifyChromeIdentityError('OAuth2 request failed: bad client id', 'abcdefghijklmnop')).toMatchObject({
+      code: 'oauth_client_mismatch',
+      message: expect.stringContaining('abcdefghijklmnop'),
+    });
+    expect(classifyChromeIdentityError('The user did not approve access')).toMatchObject({
+      code: 'oauth_cancelled',
+    });
+    expect(classifyChromeIdentityError('This API is not supported on Microsoft Edge.')).toMatchObject({
+      code: 'oauth_api_unsupported',
+    });
+  });
 });
 
 describe('Google Drive backup location', () => {
@@ -79,5 +122,28 @@ describe('Google Drive backup location', () => {
     expect(url.searchParams.get('q')).toContain(`name = '${GOOGLE_DRIVE_BACKUP_NAME}'`);
     expect(url.searchParams.get('q')).toContain("'appDataFolder' in parents");
     expect(url.searchParams.get('pageSize')).toBe('1');
+  });
+
+  it('queries versioned backup files in appDataFolder', () => {
+    const url = new URL(buildDriveBackupVersionsListUrl());
+    expect(url.searchParams.get('q')).toContain("name contains 'o2fa-backup-'");
+    expect(url.searchParams.get('pageSize')).toBe('1000');
+  });
+
+  it('deletes the existing appDataFolder backup file', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ files: [{ id: 'file-1', name: GOOGLE_DRIVE_BACKUP_NAME }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(deleteGoogleDriveBackup('access-token')).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://www.googleapis.com/drive/v3/files/file-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    vi.unstubAllGlobals();
   });
 });

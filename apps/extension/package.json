@@ -13,7 +13,7 @@
   "dependencies": {
     "@zxing/browser": "^0.1.5",
     "@zxing/library": "^0.21.3",
-    "aws4fetch": "^1.0.20",
+    "fast-xml-parser": "^5.10.1",
     "jsqr": "^1.4.0",
     "lucide-vue-next": "^0.468.0",
     "protobufjs": "^8.7.1",

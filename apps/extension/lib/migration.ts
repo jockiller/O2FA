@@ -1,6 +1,6 @@
-import { encodeBase32 } from './base32';
+import { decodeBase32, encodeBase32 } from './base32';
 import { MigrationPayload as StaticMigrationPayload } from './google-auth-migration.generated.js';
-import type { OtpAlgorithm, ParsedOtpAccount } from './types';
+import type { OtpAccount, OtpAlgorithm, ParsedOtpAccount } from './types';
 
 export interface ParsedMigration {
   accounts: ParsedOtpAccount[];
@@ -28,6 +28,18 @@ const ALGORITHMS: Record<number, OtpAlgorithm | undefined> = {
   2: 'SHA256',
   3: 'SHA512',
 };
+
+const ALGORITHM_CODES: Record<OtpAlgorithm, number> = {
+  SHA1: 1,
+  SHA256: 2,
+  SHA512: 3,
+};
+
+function encodeBase64(value: Uint8Array): string {
+  let binary = '';
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
 
 function decodeBase64(value: string): Uint8Array {
   const normalized = value.replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
@@ -90,4 +102,25 @@ export async function parseGoogleMigrationUri(raw: string): Promise<ParsedMigrat
   if (batchSize > 1) warnings.push(`这是迁移二维码的第 ${(payload.batchIndex ?? 0) + 1}/${batchSize} 批，请继续导入其余二维码`);
   if (!accounts.length) throw new Error(warnings[0] ?? '迁移二维码中没有可导入的 TOTP 账户');
   return { accounts, warnings };
+}
+
+export function createGoogleMigrationUri(accounts: OtpAccount[]): string {
+  if (!accounts.length) throw new Error('迁移二维码至少需要一个账户');
+  const payload = StaticMigrationPayload.create({
+    otpParameters: accounts.map((account) => ({
+      secret: decodeBase32(account.secret),
+      name: account.account,
+      issuer: account.issuer,
+      algorithm: ALGORITHM_CODES[account.algorithm],
+      digits: account.digits === 8 ? 2 : 1,
+      type: 2,
+      counter: 0,
+    })),
+    version: 1,
+    batchSize: 1,
+    batchIndex: 0,
+    batchId: 0,
+  });
+  const data = encodeBase64(StaticMigrationPayload.encode(payload).finish());
+  return `otpauth-migration://offline?data=${encodeURIComponent(data)}`;
 }

@@ -63,10 +63,10 @@ export async function decodeQrImage(source: string | File): Promise<string> {
   }
 }
 
-export async function createQrDataUrl(value: string): Promise<string> {
+export async function createQrDataUrl(value: string, width = 320): Promise<string> {
   const QRCode = await import('qrcode');
   return QRCode.toDataURL(value, {
-    width: 320,
+    width,
     margin: 2,
     errorCorrectionLevel: 'M',
     color: { dark: '#17211b', light: '#ffffff' },

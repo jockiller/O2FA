@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { VERSIONED_BACKUP_PREFIX, backupVersionCreatedAt, type RemoteBackupFile } from './backup';
 
 export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 export const GOOGLE_DRIVE_BACKUP_NAME = 'o2fa-backup-v1.json';
@@ -7,13 +8,31 @@ const AUTHORIZATION_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const DRIVE_FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/drive/v3/files';
+const GOOGLE_DRIVE_LOG_PREFIX = '[O2FA Google Drive]';
+
+function googleDriveLog(event: string, details?: Record<string, unknown>): void {
+  if (details) console.info(GOOGLE_DRIVE_LOG_PREFIX, event, details);
+  else console.info(GOOGLE_DRIVE_LOG_PREFIX, event);
+}
+
+function oauthErrorDetails(error: unknown): Record<string, unknown> {
+  return {
+    name: error instanceof Error ? error.name : typeof error,
+    message: error instanceof Error ? error.message : String(error),
+    ...(error && typeof error === 'object' && 'code' in error ? { code: String(error.code) } : {}),
+  };
+}
 
 export type GoogleDriveErrorCode =
   | 'invalid_client_id'
   | 'oauth_cancelled'
   | 'oauth_denied'
+  | 'oauth_api_unsupported'
+  | 'oauth_client_mismatch'
+  | 'edge_web_client_required'
   | 'oauth_invalid_callback'
   | 'oauth_state_mismatch'
+  | 'oauth_scope_missing'
   | 'token_exchange_failed'
   | 'drive_request_failed'
   | 'backup_not_found';
@@ -50,6 +69,13 @@ export interface GoogleAuthorizationUrlOptions {
   codeChallenge: string;
 }
 
+export interface GoogleImplicitAuthorizationUrlOptions {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  prompt?: 'none' | 'select_account' | 'consent select_account';
+}
+
 interface GoogleTokenResponse {
   access_token?: unknown;
   expires_in?: unknown;
@@ -69,13 +95,52 @@ interface DriveFileListResponse {
 }
 
 interface ChromeIdentityApi {
-  getAuthToken?: (details: { interactive: boolean }) => Promise<string | { token?: string }>;
-  removeCachedAuthToken?: (details: { token: string }) => Promise<void>;
+  getAuthToken?: (
+    details: { interactive: boolean },
+    callback: (result?: string | { token?: string }) => void,
+  ) => void;
+  removeCachedAuthToken?: (details: { token: string }, callback?: () => void) => void;
 }
 
-function chromeIdentity(): ChromeIdentityApi | undefined {
-  const runtime = globalThis as typeof globalThis & { chrome?: { identity?: ChromeIdentityApi } };
-  return runtime.chrome?.identity;
+interface ChromeApi {
+  identity?: ChromeIdentityApi;
+  runtime?: { id?: string; lastError?: { message?: string } };
+}
+
+function chromeApi(): ChromeApi | undefined {
+  const runtime = globalThis as typeof globalThis & { chrome?: ChromeApi };
+  return runtime.chrome;
+}
+
+export function classifyChromeIdentityError(message: string, extensionId = ''): GoogleDriveError {
+  const detail = message.trim();
+  if (/API is not supported|not supported on Microsoft Edge/i.test(detail)) {
+    return new GoogleDriveError('oauth_api_unsupported', detail);
+  }
+  if (/user (did not approve|rejected)|access denied|cancel/i.test(detail)) {
+    return new GoogleDriveError('oauth_cancelled', '已取消 Google 授权');
+  }
+  if (/bad client id|invalid[_ ]client|oauth.*client|client.*(mismatch|not found)/i.test(detail)) {
+    return new GoogleDriveError(
+      'oauth_client_mismatch',
+      extensionId
+        ? `Google OAuth 客户端与当前扩展 ID 不匹配：${extensionId}`
+        : 'Google OAuth 客户端与当前扩展 ID 不匹配',
+    );
+  }
+  return new GoogleDriveError('oauth_denied', detail ? `Google 授权失败：${detail}` : 'Google 授权失败');
+}
+
+function getChromeAuthToken(identity: ChromeIdentityApi, chrome: ChromeApi): Promise<string> {
+  return new Promise((resolve, reject) => {
+    identity.getAuthToken!({ interactive: true }, (result) => {
+      const error = chrome.runtime?.lastError?.message;
+      if (error) return reject(classifyChromeIdentityError(error, chrome.runtime?.id));
+      const accessToken = typeof result === 'string' ? result : result?.token;
+      if (!accessToken) return reject(new GoogleDriveError('oauth_denied', 'Google 未返回访问令牌'));
+      resolve(accessToken);
+    });
+  });
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -121,6 +186,63 @@ export function buildGoogleAuthorizationUrl(options: GoogleAuthorizationUrlOptio
     prompt: 'select_account',
   }).toString();
   return url.toString();
+}
+
+export function buildGoogleImplicitAuthorizationUrl(options: GoogleImplicitAuthorizationUrlOptions): string {
+  const url = new URL(AUTHORIZATION_ENDPOINT);
+  url.search = new URLSearchParams({
+    client_id: validateGoogleClientId(options.clientId),
+    redirect_uri: options.redirectUri,
+    response_type: 'token',
+    scope: GOOGLE_DRIVE_SCOPE,
+    state: options.state,
+    include_granted_scopes: 'true',
+    prompt: options.prompt ?? 'select_account',
+  }).toString();
+  return url.toString();
+}
+
+export function parseGoogleTokenCallback(
+  callbackUrl: string,
+  expectedRedirectUri: string,
+  expectedState: string,
+): GoogleDriveToken {
+  let callback: URL;
+  let redirect: URL;
+  try {
+    callback = new URL(callbackUrl);
+    redirect = new URL(expectedRedirectUri);
+  } catch {
+    throw new GoogleDriveError('oauth_invalid_callback', 'Google 授权回调地址无效');
+  }
+  if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname) {
+    throw new GoogleDriveError('oauth_invalid_callback', 'Google 授权回调来源无效');
+  }
+
+  const params = new URLSearchParams(callback.hash.replace(/^#/, '') || callback.search.replace(/^\?/, ''));
+  if (params.get('state') !== expectedState) {
+    throw new GoogleDriveError('oauth_state_mismatch', 'Google 授权状态校验失败');
+  }
+  const error = params.get('error');
+  if (error) {
+    throw new GoogleDriveError(
+      error === 'access_denied' ? 'oauth_cancelled' : 'oauth_denied',
+      params.get('error_description') || `Google 授权失败：${error}`,
+    );
+  }
+  const accessToken = params.get('access_token');
+  if (!accessToken) throw new GoogleDriveError('oauth_invalid_callback', 'Google 授权回调缺少访问令牌');
+  const expiresIn = Number(params.get('expires_in'));
+  const scopeParam = params.get('scope');
+  const scope = (scopeParam || GOOGLE_DRIVE_SCOPE).split(/\s+/).filter(Boolean);
+  if (scopeParam && !scope.includes(GOOGLE_DRIVE_SCOPE)) {
+    throw new GoogleDriveError('oauth_scope_missing', 'Google 授权未包含 Drive 应用数据权限');
+  }
+  return {
+    accessToken,
+    expiresAt: Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000,
+    scope,
+  };
 }
 
 export function parseGoogleAuthorizationCallback(
@@ -225,51 +347,59 @@ async function exchangeAuthorizationCode(
 }
 
 /** Run this from the extension background context so closing the popup cannot abort OAuth. */
-export async function authorizeGoogleDrive(clientId: string): Promise<GoogleDriveToken> {
-  const normalizedClientId = validateGoogleClientId(clientId);
-  const identity = chromeIdentity();
-  if (identity?.getAuthToken) {
-    try {
-      const result = await identity.getAuthToken({ interactive: true });
-      const accessToken = typeof result === 'string' ? result : result.token;
-      if (!accessToken) throw new Error('Google did not return an access token');
-      return {
-        accessToken,
-        expiresAt: Date.now() + 50 * 60 * 1000,
-        scope: [GOOGLE_DRIVE_SCOPE],
-      };
-    } catch (error) {
-      throw new GoogleDriveError('oauth_cancelled', 'Google 授权窗口已关闭或授权被取消', undefined, { cause: error });
-    }
-  }
-
-  const redirectUri = browser.identity.getRedirectURL();
-  const [{ verifier, challenge }, state] = await Promise.all([
-    createPkcePair(),
-    Promise.resolve(randomBase64Url(24)),
-  ]);
-  const authorizationUrl = buildGoogleAuthorizationUrl({
-    clientId: normalizedClientId,
+export async function authorizeGoogleDrive(webClientId: string): Promise<GoogleDriveToken> {
+  const normalizedWebClientId = validateGoogleClientId(webClientId);
+  const redirectUri = browser.identity.getRedirectURL('google');
+  googleDriveLog('OAuth initialization', {
+    clientIdSuffix: normalizedWebClientId.slice(-32),
     redirectUri,
-    state,
-    codeChallenge: challenge,
+    requestedScope: GOOGLE_DRIVE_SCOPE,
   });
+  const authorizeWeb = async (interactive: boolean): Promise<GoogleDriveToken> => {
+    const state = randomBase64Url(24);
+    const prompt = interactive ? 'consent select_account' : 'none';
+    const authorizationUrl = buildGoogleImplicitAuthorizationUrl({
+      clientId: normalizedWebClientId,
+      redirectUri,
+      state,
+      prompt,
+    });
+    googleDriveLog('Launching OAuth flow', { interactive, prompt });
+    const callbackUrl = await browser.identity.launchWebAuthFlow({ url: authorizationUrl, interactive });
+    if (!callbackUrl) throw new GoogleDriveError('oauth_cancelled', 'Google 授权未完成');
+    googleDriveLog('OAuth callback received', {
+      interactive,
+      callbackOrigin: new URL(callbackUrl).origin,
+      callbackPath: new URL(callbackUrl).pathname,
+    });
+    const token = parseGoogleTokenCallback(callbackUrl, redirectUri, state);
+    googleDriveLog('OAuth token accepted', {
+      scope: token.scope,
+      hasDriveAppDataScope: token.scope.includes(GOOGLE_DRIVE_SCOPE),
+      expiresInSeconds: Math.max(0, Math.round((token.expiresAt - Date.now()) / 1000)),
+    });
+    return token;
+  };
 
-  let callbackUrl: string | undefined;
   try {
-    callbackUrl = await browser.identity.launchWebAuthFlow({ url: authorizationUrl, interactive: true });
+    return await authorizeWeb(false);
   } catch (error) {
+    googleDriveLog('Silent OAuth unavailable; visible consent required', oauthErrorDetails(error));
+    // First use or an expired Google session requires one visible authorization.
+  }
+  try {
+    return await authorizeWeb(true);
+  } catch (error) {
+    console.error(GOOGLE_DRIVE_LOG_PREFIX, 'Visible OAuth failed', oauthErrorDetails(error));
+    if (error instanceof GoogleDriveError) throw error;
     throw new GoogleDriveError('oauth_cancelled', 'Google 授权窗口已关闭或授权被取消', undefined, { cause: error });
   }
-  if (!callbackUrl) throw new GoogleDriveError('oauth_cancelled', 'Google 授权未完成');
-
-  const code = parseGoogleAuthorizationCallback(callbackUrl, redirectUri, state);
-  return exchangeAuthorizationCode(normalizedClientId, redirectUri, code, verifier);
 }
 
 export async function removeCachedGoogleDriveToken(accessToken: string): Promise<void> {
-  const identity = chromeIdentity();
-  if (identity?.removeCachedAuthToken) await identity.removeCachedAuthToken({ token: accessToken });
+  const identity = chromeApi()?.identity;
+  if (!identity?.removeCachedAuthToken) return;
+  await new Promise<void>((resolve) => identity.removeCachedAuthToken!({ token: accessToken }, resolve));
 }
 
 function driveHeaders(accessToken: string, extra?: HeadersInit): Headers {
@@ -281,13 +411,28 @@ function driveHeaders(accessToken: string, extra?: HeadersInit): Headers {
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
   let response: Response;
+  const requestUrl = new URL(url);
+  const method = init.method ?? 'GET';
+  googleDriveLog('Drive API request', { method, path: requestUrl.pathname });
   try {
     response = await fetch(url, init);
   } catch (error) {
+    console.error(GOOGLE_DRIVE_LOG_PREFIX, 'Drive API network error', {
+      method,
+      path: requestUrl.pathname,
+      ...oauthErrorDetails(error),
+    });
     throw new GoogleDriveError('drive_request_failed', '无法连接 Google Drive', undefined, { cause: error });
   }
+  googleDriveLog('Drive API response', { method, path: requestUrl.pathname, status: response.status });
   if (!response.ok) {
     const detail = await readErrorMessage(response);
+    console.error(GOOGLE_DRIVE_LOG_PREFIX, 'Drive API rejected request', {
+      method,
+      path: requestUrl.pathname,
+      status: response.status,
+      detail,
+    });
     throw new GoogleDriveError(
       'drive_request_failed',
       detail ? `Google Drive 请求失败：${detail}` : `Google Drive 请求失败（HTTP ${response.status}）`,
@@ -325,6 +470,19 @@ export function buildDriveBackupListUrl(): string {
   return url.toString();
 }
 
+export function buildDriveBackupVersionsListUrl(): string {
+  const prefix = `${VERSIONED_BACKUP_PREFIX}-`;
+  const url = new URL(DRIVE_FILES_ENDPOINT);
+  url.search = new URLSearchParams({
+    spaces: 'appDataFolder',
+    q: `'appDataFolder' in parents and name contains '${prefix}' and trashed = false`,
+    orderBy: 'name desc',
+    pageSize: '1000',
+    fields: 'files(id,name,modifiedTime,size)',
+  }).toString();
+  return url.toString();
+}
+
 export async function getGoogleDriveBackupMetadata(
   accessToken: string,
 ): Promise<GoogleDriveBackupMetadata | null> {
@@ -332,22 +490,78 @@ export async function getGoogleDriveBackupMetadata(
     headers: driveHeaders(accessToken),
   });
   const body = await response.json() as DriveFileListResponse;
-  if (!Array.isArray(body.files) || body.files.length === 0) return null;
+  if (!Array.isArray(body.files) || body.files.length === 0) {
+    googleDriveLog('Drive API verification succeeded; no existing backup found');
+    return null;
+  }
+  googleDriveLog('Drive API verification succeeded; existing backup found');
   return parseDriveFile(body.files[0]);
 }
 
-async function createBackupFile(accessToken: string): Promise<GoogleDriveBackupMetadata> {
+async function createBackupFile(accessToken: string, name = GOOGLE_DRIVE_BACKUP_NAME): Promise<GoogleDriveBackupMetadata> {
   const response = await driveFetch(`${DRIVE_FILES_ENDPOINT}?fields=id,name,modifiedTime,size`, {
     method: 'POST',
     headers: driveHeaders(accessToken, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
-      name: GOOGLE_DRIVE_BACKUP_NAME,
+      name,
       parents: ['appDataFolder'],
       mimeType: 'application/json',
       appProperties: { application: 'o2fa', backupFormat: '1' },
     }),
   });
   return parseDriveFile(await response.json());
+}
+
+export async function listGoogleDriveBackupFiles(accessToken: string): Promise<RemoteBackupFile[]> {
+  const response = await driveFetch(buildDriveBackupVersionsListUrl(), { headers: driveHeaders(accessToken) });
+  const body = await response.json() as DriveFileListResponse;
+  if (!Array.isArray(body.files)) return [];
+  return body.files.flatMap((value) => {
+    const file = parseDriveFile(value);
+    const createdAt = backupVersionCreatedAt(file.name);
+    return createdAt === undefined ? [] : [{ ...file, createdAt }];
+  }).sort((left, right) => right.createdAt - left.createdAt);
+}
+
+async function googleDriveBackupFile(accessToken: string, name: string): Promise<GoogleDriveBackupMetadata | null> {
+  const files = await listGoogleDriveBackupFiles(accessToken);
+  return files.find((file) => file.name === name) ?? null;
+}
+
+export async function uploadGoogleDriveBackupFile(
+  accessToken: string,
+  name: string,
+  encryptedBackupJson: string,
+): Promise<RemoteBackupFile> {
+  if (!encryptedBackupJson.trim()) throw new GoogleDriveError('drive_request_failed', '备份内容为空');
+  const file = await createBackupFile(accessToken, name);
+  const url = `${DRIVE_UPLOAD_ENDPOINT}/${encodeURIComponent(file.id)}?uploadType=media&fields=id,name,modifiedTime,size`;
+  const uploaded = parseDriveFile(await (await driveFetch(url, {
+    method: 'PATCH',
+    headers: driveHeaders(accessToken, { 'Content-Type': 'application/json' }),
+    body: encryptedBackupJson,
+  })).json());
+  const createdAt = backupVersionCreatedAt(uploaded.name);
+  if (createdAt === undefined) throw new GoogleDriveError('drive_request_failed', '备份版本文件名无效');
+  return { ...uploaded, createdAt };
+}
+
+export async function downloadGoogleDriveBackupFile(accessToken: string, name: string): Promise<string> {
+  const file = await googleDriveBackupFile(accessToken, name);
+  if (!file) throw new GoogleDriveError('backup_not_found', 'Google Drive 中没有所选 O2FA 备份');
+  return (await driveFetch(`${DRIVE_FILES_ENDPOINT}/${encodeURIComponent(file.id)}?alt=media`, {
+    headers: driveHeaders(accessToken),
+  })).text();
+}
+
+export async function deleteGoogleDriveBackupFile(accessToken: string, name: string): Promise<boolean> {
+  const file = await googleDriveBackupFile(accessToken, name);
+  if (!file) return false;
+  await driveFetch(`${DRIVE_FILES_ENDPOINT}/${encodeURIComponent(file.id)}`, {
+    method: 'DELETE',
+    headers: driveHeaders(accessToken),
+  });
+  return true;
 }
 
 export async function upsertGoogleDriveBackup(
@@ -374,4 +588,15 @@ export async function downloadGoogleDriveBackup(accessToken: string): Promise<st
   const url = `${DRIVE_FILES_ENDPOINT}/${encodeURIComponent(file.id)}?alt=media`;
   const response = await driveFetch(url, { headers: driveHeaders(accessToken) });
   return response.text();
+}
+
+export async function deleteGoogleDriveBackup(accessToken: string): Promise<boolean> {
+  const file = await getGoogleDriveBackupMetadata(accessToken);
+  if (!file) return false;
+  await driveFetch(`${DRIVE_FILES_ENDPOINT}/${encodeURIComponent(file.id)}`, {
+    method: 'DELETE',
+    headers: driveHeaders(accessToken),
+  });
+  googleDriveLog('Remote backup file deleted', { fileId: file.id });
+  return true;
 }
