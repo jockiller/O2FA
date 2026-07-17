@@ -1,202 +1,151 @@
 # O2FA
 
-> 验证码 一个就够了  
-> One for 2FA.
+**One for 2FA.**
 
-O2FA 是一个开源、隐私优先的浏览器双因素认证器。它把 TOTP 验证码保存在本地加密仓库中，并根据当前网站自动找到对应账号，让查看、复制和填写验证码更直接。
+[English](README.md) · [简体中文](docs/readme/README.zh-CN.md) · [日本語](docs/readme/README.ja.md) · [한국어](docs/readme/README.ko.md) · [Русский](docs/readme/README.ru.md) · [Español](docs/readme/README.es.md) · [Français](docs/readme/README.fr.md) · [Deutsch](docs/readme/README.de.md) · [Português](docs/readme/README.pt-BR.md)
 
-![O2FA 浏览器扩展](apps/extension/store-assets/o2fa-store-screenshot-1280x800.png)
+O2FA is an open-source authenticator for browsers and Android. It keeps TOTP and HOTP accounts in an encrypted local vault, supports encrypted WebDAV backups, and makes browser-based sign-ins faster with domain and IP matching.
 
-> O2FA 目前处于开发预览阶段，尚未正式发布到 Chrome 应用商店。请勿将预览版本作为重要账号唯一的验证码备份。
+![O2FA browser extension](apps/extension/store-assets/o2fa-store-screenshot-1280x800.png)
 
-## 主要功能
+> O2FA is currently a development preview. Until a stable release is available, keep your recovery codes and another tested copy of every important 2FA account.
 
-- **快速使用验证码**：验证码和倒计时直接显示，支持一键复制和填入当前网页。
-- **自动匹配网站**：通过域名关键词或 IP 地址关联账号；匹配成功时，扩展图标会显示红点，并优先展示相关账号。
-- **多种导入方式**：可扫描当前网页、选择本地二维码图片、使用摄像头，或手动填写 Base32 密钥。
-- **批量迁移**：支持识别 Google Authenticator 的迁移二维码并批量导入。
-- **本地加密**：使用主密码保护验证码数据，可选择浏览器重启后锁定，或在受信设备上保持解锁。
-- **加密备份**：支持 Google Drive 和 WebDAV；WebDAV 可在账号变更后自动备份。
-- **灵活迁移**：可导出明文 JSON 文件、单账号标准 TOTP 二维码，或包含全部有效账号的 Google Authenticator 兼容迁移二维码。
-- **安全删除**：账号可移入回收站并在 7 天内恢复，也可在二次确认后永久删除。
-- **中英文界面**：默认跟随浏览器语言，也可以在设置中手动切换。
+## Highlights
 
-## 安装
+- **TOTP and HOTP:** SHA-1, SHA-256, and SHA-512; 6- or 8-digit codes; custom TOTP periods and persistent HOTP counters.
+- **Browser assistance:** match accounts by domain keywords or IP addresses, then copy or fill a code without searching through the full list.
+- **Flexible import:** scan the current page, use a camera, select a QR image, enter a Base32 secret, or import a Google Authenticator migration QR code.
+- **Encrypted local storage:** accounts are protected with a master password and AES-256-GCM.
+- **Android biometrics:** unlock the mobile vault through the system biometric prompt and Android Keystore.
+- **Versioned WebDAV backups:** create encrypted backups automatically after account changes, then restore or delete individual remote versions.
+- **Portable exports:** standard `otpauth://` QR codes, a Google Authenticator-compatible migration QR, and plaintext JSON with an explicit security warning.
+- **Recoverable deletion:** deleted accounts remain in trash for seven days before permanent removal.
+- **Nine interface languages:** English, Simplified Chinese, Japanese, Korean, Russian, Spanish, French, German, and Brazilian Portuguese, with automatic browser or system detection.
 
-### 开发预览版
+## Platforms
 
-目前可通过源码构建并以“已解压的扩展程序”安装：
+| Client | Status | Main capabilities |
+| --- | --- | --- |
+| Chrome / Edge extension | Development preview | Account matching, copy, autofill, QR import/export, WebDAV backup |
+| Android app | Development preview | Camera and image import, biometric unlock, file export, WebDAV backup, update checks |
+
+The two clients use the same account model and encrypted backup format. A backup created by either client can be restored by the other with the same master password.
+
+## Install from source
+
+### Browser extension
+
+Requirements: Node.js 20 or later and pnpm.
 
 ```bash
 pnpm install
 pnpm build
 ```
 
-然后打开 Chrome 或 Edge 的扩展管理页面：
-
-1. 开启“开发者模式”。
-2. 点击“加载已解压的扩展程序”。
-3. 选择 `apps/extension/dist/chrome-mv3` 目录。
-
-Chrome 应用商店版本将在正式发布后补充。
-
-## 开始使用
-
-### 1. 创建安全仓库
-
-首次打开 O2FA 时设置主密码。主密码用于加密本地数据和云端备份，O2FA 不会上传或保存可供找回的主密码，因此请妥善保管。
-
-你可以在“设置 → 锁定策略”中选择：
-
-- **浏览器重启后锁定**：重新启动浏览器后需要输入主密码。
-- **永不过期**：保持解锁，直到手动锁定。此模式会在本机保存解锁密钥，只建议用于个人受信设备。
-
-### 2. 添加验证码
-
-点击添加按钮后，可以：
-
-- 扫描当前网页中的二维码；
-- 选择包含二维码的 PNG、JPG 等图片；
-- 使用摄像头扫描其他设备上的二维码；
-- 手动填写服务名称、账号和 Base32 密钥。
-
-导入前可以检查账号信息并设置域名或 IP 匹配规则。重复密钥不会被无提示地再次保存。
-
-### 3. 复制或自动填写
-
-打开需要验证码的网站后，O2FA 会将匹配的账号排在前面。点击复制按钮即可复制当前验证码；点击填写按钮可将验证码写入当前页面中明确可识别的验证码输入框。
-
-自动填写只会在用户主动点击后执行，不会自动提交表单。若页面中存在多个无法确定的输入框，O2FA 会停止填写，避免写入错误位置。
-
-## 域名与 IP 匹配
-
-O2FA 使用**关键词规则**，不要求填写完整域名。每个账号可以设置多条规则，域名和 IP 地址也可以同时使用。
-
-例如当前网页是：
+Open `chrome://extensions` or `edge://extensions`, enable Developer mode, choose **Load unpacked**, and select:
 
 ```text
-https://gmail.google.com/login
+apps/extension/dist/chrome-mv3
 ```
 
-以下规则都可以匹配：
+### Android
+
+Android development also requires the Rust, Android SDK, NDK, and Tauri 2 toolchains.
+
+```bash
+pnpm install
+pnpm mobile:check
+pnpm mobile:build:android
+```
+
+The Android target requires API 28 or later. Build and signing details are kept in the mobile project configuration.
+
+## Basic use
+
+### Create a vault
+
+Set a master password the first time O2FA opens. The password is never uploaded and cannot be recovered by the project. Choose whether the vault locks after the browser or app restarts, or remains unlocked on a trusted device until you lock it manually.
+
+### Add accounts
+
+O2FA accepts standard `otpauth://totp/` and `otpauth://hotp/` QR codes. Accounts can also be entered manually with a Base32 secret. HOTP counters advance after a successful copy or browser autofill and are persisted immediately.
+
+Google Authenticator migration QR codes may contain multiple TOTP and HOTP accounts. O2FA imports and exports both types in the same migration payload.
+
+### Match websites
+
+Browser matching uses explicit keywords rather than requiring a complete host name. Rules are separated with commas; words inside one rule must all match.
+
+For `https://gmail.google.com/login`, each of these rules is valid:
 
 ```text
 gmail
 google
 gmail google
+gmail google, 192.168.1.10
 ```
 
-规则说明：
+IPv4 and IPv6 addresses are supported. O2FA ignores the protocol, port, path, query string, and fragment. It does not inspect page content, cookies, passwords, or browsing history.
 
-- 多条规则使用英文逗号分隔，任意一条匹配即可。
-- 同一条规则中的多个关键词需要同时出现。
-- `gmail google, 192.168.1.10` 表示既可匹配包含 `gmail` 和 `google` 的域名，也可匹配该 IP。
-- IP 地址按完整地址匹配，支持 IPv4 和 IPv6。
-- 匹配忽略协议、端口、查询参数和锚点，不读取网页正文、Cookie 或浏览历史。
+### Back up and restore
 
-在账号列表中点击关联按钮，可以自动把当前网页的域名关键词或 IP 添加到该账号。
-
-## 账号管理
-
-在账号编辑页可以修改名称、账号、密钥、算法、位数、周期、匹配规则和备注，也可以将当前账号导出为标准 TOTP 二维码。
-
-设置页还提供两种迁移方式：
-
-- **明文文件**：将所有有效账号导出为未加密 JSON，其中包含完整密钥和标准 `otpauth://` 地址。文件不受主密码保护，请只保存到可信设备并在使用后妥善删除。
-- **通用二维码**：将全部有效账号编码到一个 Google Authenticator 兼容迁移二维码中，其他支持该迁移格式的认证器可以一次扫描导入。回收站中的账号不会导出。
-
-删除账号时可选择：
-
-- **移入回收站**：停止生成验证码，保留 7 天，期间可以恢复；到期后自动永久删除。
-- **永久删除**：二次确认后立即移除，无法恢复。
-
-导出的二维码包含完整 2FA 密钥。请只在可信设备上扫描，不要截图、上传或分享。
-
-## 加密备份与恢复
-
-在“设置 → 云端备份”中可以选择：
-
-- **Google Drive**：登录 Google 账号并授权 O2FA 保存应用备份；O2FA 无权读取网盘中的其他文件。
-- **WebDAV**：适用于支持 WebDAV 的网盘、NAS 或自托管服务。填写服务地址和备份文件夹，支持 `backups/o2fa` 等多级路径；不存在的文件夹会自动创建。文件夹留空时直接使用服务地址本身。
-
-验证码数据会先在本机使用主密码加密，再上传到所选服务。WebDAV 密码同样加密保存在本机，不会写入远端备份。每次备份都会按日期和时间生成一个独立的加密文件，例如 `o2fa-backup-20260717-164349-245.json`；文件名由 O2FA 自动生成，无需配置。
-
-WebDAV 连接成功后可以开启“账号变更后自动备份”。开启时会立即上传一次当前数据；之后添加、修改、删除、恢复或关联账号都会触发加密备份。短时间内的连续变更会合并为一次上传。Google Drive 当前仅支持手动备份。
-
-恢复时可以按日期时间选择具体版本。旧版 O2FA 创建的单版本备份也可以直接读取。恢复会替换当前浏览器中的账号，并在完成后锁定安全仓库。
-
-在“管理备份”中会直接加载当前目标的远端备份文件，可以按日期时间恢复或删除单个版本。删除备份文件不会影响本地验证码和备份连接。
-
-## 隐私与安全
-
-- 验证码账号默认保存在浏览器本地，不需要注册 O2FA 账号。
-- 主密码不会发送给 O2FA 或备份服务，也无法由项目维护者找回。
-- 云端仅保存加密后的仓库文件，备份提供商无法直接读取其中的验证码密钥。
-- 自动填写由用户主动触发，不自动提交登录表单。
-- O2FA 不读取网页正文、Cookie、浏览历史或密码。
-- “永不过期”会在本机保存解锁密钥，安全性低于“浏览器重启后锁定”。
-
-2FA 密钥与密码同样敏感。正式版本发布前，建议保留原认证器或恢复码作为独立备份。
-
-## 支持范围
-
-O2FA 当前以标准 TOTP 为主：
-
-- 标准 `otpauth://totp/` 二维码
-- Base32 密钥
-- SHA-1、SHA-256、SHA-512
-- 6 位或 8 位验证码
-- 自定义时间周期（默认 30 秒）
-- Google Authenticator 迁移二维码
-
-HOTP、Steam Guard 和厂商私有验证码格式暂不支持。
-
-## 常见问题
-
-### 忘记主密码怎么办？
-
-主密码无法找回。若没有记得主密码的可用备份或已解锁设备，加密仓库中的数据将无法恢复。请同时妥善保存各服务提供的恢复码。
-
-### 为什么没有自动填写？
-
-请确认当前账号已关联该网站，并且页面上存在可见、可编辑且能够明确识别的验证码输入框。受浏览器限制的页面，以及候选输入框不明确的页面，需要手动复制验证码。
-
-### 删除的账号还能恢复吗？
-
-移入回收站的账号可以在 7 天内恢复。选择永久删除，或账号在回收站超过 7 天后，均无法恢复。
-
-### 云端备份是否会泄露验证码？
-
-上传前，仓库会在本机使用主密码加密。备份服务只能看到加密文件。仍建议使用强主密码，并保护好云存储账号。
-
-## 开发
-
-需要 Node.js 20+ 和 pnpm 11+：
-
-```bash
-pnpm dev      # 启动扩展开发环境
-pnpm check    # TypeScript 与 Vue 类型检查
-pnpm test     # 运行单元测试
-pnpm build    # 构建 Chromium 扩展
-```
-
-Google Drive 功能需要发布者在构建时配置 OAuth Client ID；普通用户不需要填写该信息。若本地构建需要与 Chrome 应用商店中的 OAuth 客户端共用身份，还需配置商店后台提供的 Public key，使已解压扩展保持相同的扩展 ID：
-
-```dotenv
-WXT_GOOGLE_WEB_CLIENT_ID=000000000000-example-web.apps.googleusercontent.com
-WXT_EXTENSION_KEY=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...
-```
-
-`WXT_GOOGLE_WEB_CLIENT_ID` 使用 `Web application` 类型，供 Chrome 和 Edge 通过统一的 `launchWebAuthFlow` 授权。在 Google Cloud 中加入以下已获授权的重定向 URI：
+Configure a WebDAV server URL, credentials, and an optional backup folder. Each backup is encrypted locally with the master password before upload and receives a timestamped file name such as:
 
 ```text
-https://fikbcbchcgpbhfinippjfoagiohhgkfd.chromiumapp.org/google
+o2fa-backup-20260717-164349-245.json
 ```
 
-扩展通过 `launchWebAuthFlow` 获取短期访问令牌，不需要也不应将 Web Client Secret 打包进扩展。用户首次连接时完成一次可见授权；后续令牌到期或浏览器重启时会优先通过已有 Google 会话静默续期，只有会话失效或用户撤销授权后才会再次显示授权页面。
+The backup service cannot read account secrets. The backup manager lists files stored remotely and allows each version to be restored or permanently deleted. Automatic backup can be enabled independently of the current connection status and runs after account changes.
 
-WebDAV 不依赖发布者账号。
+### Export data
 
-## 项目状态
+- **Standard QR:** exports one TOTP or HOTP account as an `otpauth://` QR code.
+- **Migration QR:** exports all active accounts in one Google Authenticator-compatible QR code.
+- **Plaintext JSON:** exports complete account secrets and metadata. The file is not protected by the master password and must be handled as sensitive data.
 
-当前版本为 `0.1.2` 开发预览版，优先支持 Chromium Manifest V3 浏览器。移动端、Firefox 和更多 OTP 格式仍在规划中。
+Accounts in trash are excluded from exports and do not generate codes.
+
+## Security model
+
+- Vault contents are encrypted with AES-256-GCM.
+- Master-password keys are derived with PBKDF2-HMAC-SHA-256 and a per-vault salt.
+- The master password is not sent to O2FA, WebDAV, GitHub, or any analytics service.
+- WebDAV credentials remain on the device and are not included in remote backups.
+- Biometric unlock uses the operating system prompt and Android Keystore-backed storage.
+- Browser autofill runs only after an explicit click and never submits a form.
+- “Never expire” stores unlock material on the device and should only be used on a trusted personal device.
+
+No authenticator replaces account recovery codes. Keep recovery codes offline and test them before relying on O2FA as your only authenticator.
+
+## Supported formats
+
+- `otpauth://totp/` and `otpauth://hotp/`
+- Google Authenticator migration QR codes
+- Base32 secrets
+- SHA-1, SHA-256, and SHA-512
+- 6- and 8-digit codes
+- Configurable TOTP periods
+- Persistent HOTP counters
+- O2FA encrypted vault backups
+
+Steam Guard and vendor-specific OTP formats are not currently supported.
+
+## Development
+
+```bash
+pnpm check                 # browser extension type check
+pnpm test                  # shared and extension tests
+pnpm mobile:check          # mobile type check
+pnpm dev                   # browser extension development server
+pnpm mobile:android        # Android development target
+```
+
+Translation dictionaries are static and checked against the English key set. After changing English interface text, regenerate the additional dictionaries with:
+
+```bash
+node scripts/generate-translations.mjs
+```
+
+## License
+
+O2FA is available under the [Apache License 2.0](LICENSE).

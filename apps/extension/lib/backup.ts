@@ -1,8 +1,4 @@
-export type BackupProvider = 'google-drive' | 'webdav';
-
-export interface GoogleDriveBackupConfig {
-  provider: 'google-drive';
-}
+export type BackupProvider = 'webdav';
 
 export interface WebDavBackupConfig {
   provider: 'webdav';
@@ -15,8 +11,8 @@ export interface WebDavBackupConfig {
   autoBackup: boolean;
 }
 
-export type BackupProviderConfig = GoogleDriveBackupConfig | WebDavBackupConfig;
-export type BackupProfiles = Partial<Record<BackupProvider, BackupProviderConfig>>;
+export type BackupProviderConfig = WebDavBackupConfig;
+export interface BackupProfiles { webdav?: WebDavBackupConfig }
 
 export interface BackupMetadata {
   modifiedTime?: string;
@@ -29,13 +25,13 @@ export interface RemoteBackupFile extends BackupMetadata {
   createdAt: number;
 }
 
-export const DEFAULT_BACKUP_PROVIDER: BackupProvider = 'google-drive';
+export const DEFAULT_BACKUP_PROVIDER: BackupProvider = 'webdav';
 export const DEFAULT_BACKUP_FILE = 'o2fa-backup-v1.json';
 export const DEFAULT_BACKUP_FOLDER = 'o2fa';
 export const VERSIONED_BACKUP_PREFIX = 'o2fa-backup';
 
 export function isBackupProvider(value: unknown): value is BackupProvider {
-  return value === 'google-drive' || value === 'webdav';
+  return value === 'webdav';
 }
 
 function cleanUrl(value: unknown): string {
@@ -64,7 +60,6 @@ function cleanFolder(value: unknown): string {
 export function normalizeBackupConfig(value: unknown): BackupProviderConfig | null {
   if (!value || typeof value !== 'object') return null;
   const config = value as Record<string, unknown>;
-  if (config.provider === 'google-drive') return { provider: 'google-drive' };
   if (config.provider === 'webdav') {
     const legacyPath = cleanPath(config.fileName, DEFAULT_BACKUP_FILE);
     const separator = legacyPath.lastIndexOf('/');
@@ -85,10 +80,8 @@ export function normalizeBackupProfiles(value: unknown): BackupProfiles {
   if (!value || typeof value !== 'object') return {};
   const stored = value as Record<string, unknown>;
   const profiles: BackupProfiles = {};
-  for (const provider of ['google-drive', 'webdav'] as const) {
-    const config = normalizeBackupConfig(stored[provider]);
-    if (config?.provider === provider) profiles[provider] = config;
-  }
+  const config = normalizeBackupConfig(stored.webdav);
+  if (config) profiles.webdav = config;
   return profiles;
 }
 

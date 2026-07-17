@@ -1,0 +1,5 @@
+{
+  "extensionDescription": {
+    "message": "A private, local-first authenticator for TOTP and HOTP accounts."
+  }
+}

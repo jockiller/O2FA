@@ -7,6 +7,7 @@ const account: OtpAccount = {
   issuer: 'Example',
   account: 'user@example.com',
   secret: 'JBSWY3DPEHPK3PXP',
+  type: 'totp',
   algorithm: 'SHA1',
   digits: 6,
   period: 30,

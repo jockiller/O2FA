@@ -4,7 +4,7 @@ import { matchScore, matchesSearch, parsePageUrl } from './url-match';
 
 const account: OtpAccount = {
   id: '1', issuer: 'Example Cloud', account: 'alice@example.com', secret: 'ABC', algorithm: 'SHA1',
-  digits: 6, period: 30, notes: 'work', keywords: ['example.com'], createdAt: 1,
+  type: 'totp', digits: 6, period: 30, notes: 'work', keywords: ['example.com'], createdAt: 1,
 };
 
 describe('URL matching', () => {

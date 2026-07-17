@@ -4,7 +4,7 @@ import { TRASH_RETENTION_MS, trashDaysRemaining, withoutExpiredTrash } from './t
 
 const account: OtpAccount = {
   id: '1', issuer: 'Example', account: 'alice', secret: 'ABC', algorithm: 'SHA1',
-  digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
+  type: 'totp', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
 };
 
 describe('trash retention', () => {

@@ -1,5 +1,6 @@
 import { normalizeBase32 } from './base32';
-import type { OtpAccount, OtpAlgorithm, ParsedOtpAccount } from './types';
+import { isHotp } from './account';
+import type { OtpAccount, OtpAlgorithm, OtpType, ParsedOtpAccount } from './types';
 
 export interface ParsedOtpImport {
   accounts: ParsedOtpAccount[];
@@ -16,9 +17,8 @@ export function parseOtpAuthUri(raw: string): ParsedOtpAccount {
     throw new Error('二维码中没有有效的 otpauth 地址');
   }
 
-  if (url.protocol !== 'otpauth:' || url.hostname.toLowerCase() !== 'totp') {
-    throw new Error('第一版仅支持 TOTP 二维码');
-  }
+  const type = url.hostname.toLowerCase() as OtpType;
+  if (url.protocol !== 'otpauth:' || (type !== 'totp' && type !== 'hotp')) throw new Error('二维码中没有有效的 otpauth 地址');
 
   const label = decodeURIComponent(url.pathname.replace(/^\//, ''));
   const separator = label.indexOf(':');
@@ -28,15 +28,20 @@ export function parseOtpAuthUri(raw: string): ParsedOtpAccount {
   const secret = normalizeBase32(url.searchParams.get('secret') ?? '');
   const algorithm = (url.searchParams.get('algorithm') ?? 'SHA1').toUpperCase() as OtpAlgorithm;
   const digits = Number(url.searchParams.get('digits') ?? 6);
-  const period = Number(url.searchParams.get('period') ?? 30);
 
-  if (!secret) throw new Error('二维码缺少 TOTP 密钥');
+  if (!secret) throw new Error('二维码缺少 OTP 密钥');
   if (!account) throw new Error('二维码缺少账号名称');
   if (!ALGORITHMS.has(algorithm)) throw new Error(`不支持 ${algorithm} 摘要算法`);
   if (digits !== 6 && digits !== 8) throw new Error('仅支持 6 位或 8 位验证码');
+  const common = { issuer: issuer || account, account, secret, algorithm, digits } as const;
+  if (type === 'hotp') {
+    const counter = Number(url.searchParams.get('counter'));
+    if (!url.searchParams.has('counter') || !Number.isSafeInteger(counter) || counter < 0) throw new Error('HOTP 计数器无效');
+    return { ...common, type, counter };
+  }
+  const period = Number(url.searchParams.get('period') ?? 30);
   if (!Number.isInteger(period) || period < 5 || period > 300) throw new Error('验证码周期无效');
-
-  return { issuer: issuer || account, account, secret, algorithm, digits, period };
+  return { ...common, type, period };
 }
 
 export function toOtpAuthUri(account: OtpAccount): string {
@@ -46,9 +51,10 @@ export function toOtpAuthUri(account: OtpAccount): string {
     issuer: account.issuer,
     algorithm: account.algorithm,
     digits: String(account.digits),
-    period: String(account.period),
   });
-  return `otpauth://totp/${encodeURIComponent(label)}?${query}`;
+  if (isHotp(account)) query.set('counter', String(account.counter));
+  else query.set('period', String(account.period));
+  return `otpauth://${account.type}/${encodeURIComponent(label)}?${query}`;
 }
 
 export async function parseOtpImport(raw: string): Promise<ParsedOtpImport> {

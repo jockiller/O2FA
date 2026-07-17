@@ -16,6 +16,29 @@ export class WebDavBackupError extends Error {
   }
 }
 
+const LOG_PREFIX = '[O2FA WebDAV]';
+type WebDavFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+let webDavFetch: WebDavFetch = (input, init) => fetch(input, init);
+
+export function setWebDavFetch(fetcher: WebDavFetch): void {
+  webDavFetch = fetcher;
+}
+
+function logTarget(targetUrl: string): string {
+  try {
+    const url = new URL(targetUrl);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+function errorDetails(error: unknown) {
+  return error instanceof Error
+    ? { name: error.name, message: error.message }
+    : { error: String(error) };
+}
+
 function base64Utf8(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = '';
@@ -29,6 +52,13 @@ async function request(
   body?: string,
   targetUrl = backupTargetUrl(config),
 ): Promise<Response> {
+  const requestDetails = {
+    method,
+    target: logTarget(targetUrl),
+    hasCredentials: Boolean(config.username || config.password),
+    bodyLength: body === undefined ? 0 : new TextEncoder().encode(body).byteLength,
+  };
+  console.info(LOG_PREFIX, 'Request started', requestDetails);
   const headers = new Headers();
   if (config.username || config.password) headers.set('Authorization', `Basic ${base64Utf8(`${config.username}:${config.password}`)}`);
   if (method === 'PROPFIND') {
@@ -37,13 +67,28 @@ async function request(
   } else if (body !== undefined) headers.set('Content-Type', 'application/json');
   let response: Response;
   try {
-    response = await fetch(targetUrl, { method, headers, ...(body === undefined ? {} : { body }) });
+    response = await webDavFetch(targetUrl, { method, headers, ...(body === undefined ? {} : { body }) });
   } catch (error) {
+    console.error(LOG_PREFIX, 'Network request failed before receiving a response', {
+      ...requestDetails,
+      ...errorDetails(error),
+    });
     throw new WebDavBackupError('Unable to connect to WebDAV', undefined, { cause: error });
   }
+  console.info(LOG_PREFIX, 'Response received', {
+    ...requestDetails,
+    status: response.status,
+    statusText: response.statusText,
+    contentType: response.headers.get('content-type'),
+  });
   if (!response.ok
     && !((method === 'HEAD' || method === 'DELETE') && response.status === 404)
     && !(method === 'MKCOL' && response.status === 405)) {
+    console.error(LOG_PREFIX, 'WebDAV server rejected request', {
+      ...requestDetails,
+      status: response.status,
+      statusText: response.statusText,
+    });
     throw new WebDavBackupError(`WebDAV request failed (HTTP ${response.status})`, response.status);
   }
   return response;
@@ -103,7 +148,7 @@ export async function listWebDavBackupFiles(config: WebDavBackupConfig): Promise
   const document = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true }).parse(await response.text()) as {
     multistatus?: { response?: Array<{ href?: string; propstat?: { prop?: { getlastmodified?: string; getcontentlength?: number | string } } | Array<{ prop?: { getlastmodified?: string; getcontentlength?: number | string } }> }> };
   };
-  return arrayOf(document.multistatus?.response).flatMap((entry) => {
+  const files = arrayOf(document.multistatus?.response).flatMap((entry) => {
     if (typeof entry.href !== 'string') return [];
     let name: string;
     try {
@@ -124,6 +169,8 @@ export async function listWebDavBackupFiles(config: WebDavBackupConfig): Promise
       ...(Number.isFinite(size) ? { size } : {}),
     }];
   }).sort((left, right) => right.createdAt - left.createdAt);
+  console.info(LOG_PREFIX, 'Remote backup list parsed', { count: files.length });
+  return files;
 }
 
 export async function uploadWebDavBackupFile(

@@ -9,13 +9,14 @@ describe('otpauth URI', () => {
       account: 'alice@example.com',
       algorithm: 'SHA1',
       digits: 6,
+      type: 'totp',
       period: 30,
     });
   });
 
   it('round trips an account', () => {
     const account: OtpAccount = {
-      id: '1', issuer: 'GitHub', account: 'alice', secret: 'JBSWY3DPEHPK3PXP', algorithm: 'SHA256',
+      id: '1', issuer: 'GitHub', account: 'alice', secret: 'JBSWY3DPEHPK3PXP', type: 'totp', algorithm: 'SHA256',
       digits: 8, period: 60, notes: '', keywords: ['github.com'], createdAt: 1,
     };
     expect(parseOtpAuthUri(toOtpAuthUri(account))).toEqual({
@@ -24,11 +25,22 @@ describe('otpauth URI', () => {
       secret: account.secret,
       algorithm: account.algorithm,
       digits: account.digits,
+      type: 'totp',
       period: account.period,
     });
   });
 
-  it('rejects HOTP for the first release', () => {
-    expect(() => parseOtpAuthUri('otpauth://hotp/test?secret=JBSWY3DPEHPK3PXP&counter=1')).toThrow('仅支持 TOTP');
+  it('round trips an HOTP account and its counter', () => {
+    const account: OtpAccount = {
+      id: '2', issuer: 'VPN', account: 'alice', secret: 'JBSWY3DPEHPK3PXP', type: 'hotp', algorithm: 'SHA1',
+      digits: 6, counter: 42, notes: '', keywords: [], createdAt: 2,
+    };
+    expect(parseOtpAuthUri(toOtpAuthUri(account))).toEqual({
+      issuer: 'VPN', account: 'alice', secret: account.secret, type: 'hotp', algorithm: 'SHA1', digits: 6, counter: 42,
+    });
+  });
+
+  it('requires a valid HOTP counter', () => {
+    expect(() => parseOtpAuthUri('otpauth://hotp/test?secret=JBSWY3DPEHPK3PXP')).toThrow('HOTP 计数器无效');
   });
 });

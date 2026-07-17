@@ -1,5 +1,6 @@
 import { decodeBase32 } from './base32';
-import type { OtpAccount } from './types';
+import { isHotp } from './account';
+import type { HotpAccount, OtpAccount, TotpAccount } from './types';
 
 const HASH_NAMES = {
   SHA1: 'SHA-1',
@@ -7,11 +8,9 @@ const HASH_NAMES = {
   SHA512: 'SHA-512',
 } as const;
 
-export async function generateTotp(
-  account: Pick<OtpAccount, 'secret' | 'algorithm' | 'digits' | 'period'>,
-  now = Date.now(),
-): Promise<string> {
-  const counter = Math.floor(now / 1000 / account.period);
+type OtpParameters = Pick<OtpAccount, 'secret' | 'algorithm' | 'digits'>;
+
+async function generateCounterCode(account: OtpParameters, counter: number): Promise<string> {
   const message = new ArrayBuffer(8);
   const view = new DataView(message);
   view.setUint32(0, Math.floor(counter / 0x100000000));
@@ -33,6 +32,30 @@ export async function generateTotp(
     (digest[offset + 3]! & 0xff);
 
   return String(binary % 10 ** account.digits).padStart(account.digits, '0');
+}
+
+export function generateTotp(
+  account: Pick<TotpAccount, 'secret' | 'algorithm' | 'digits' | 'period'>,
+  now = Date.now(),
+): Promise<string> {
+  return generateCounterCode(account, Math.floor(now / 1000 / account.period));
+}
+
+export function generateHotp(
+  account: Pick<HotpAccount, 'secret' | 'algorithm' | 'digits' | 'counter'>,
+): Promise<string> {
+  return generateCounterCode(account, account.counter);
+}
+
+export function generateOtp(account: OtpAccount, now = Date.now()): Promise<string> {
+  return isHotp(account) ? generateHotp(account) : generateTotp(account, now);
+}
+
+export function advanceHotp(account: HotpAccount): HotpAccount {
+  if (!Number.isSafeInteger(account.counter) || account.counter < 0 || account.counter >= Number.MAX_SAFE_INTEGER) {
+    throw new Error('invalid-hotp-counter');
+  }
+  return { ...account, counter: account.counter + 1 };
 }
 
 export function secondsRemaining(period: number, now = Date.now()): number {

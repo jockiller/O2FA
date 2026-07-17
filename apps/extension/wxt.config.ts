@@ -7,13 +7,10 @@ export default defineConfig({
     const extensionKey = process.env.WXT_EXTENSION_KEY?.trim();
     return {
       name: 'O2FA',
-      description: 'A private, local-first two-factor authenticator.',
+      description: '__MSG_extensionDescription__',
+      default_locale: 'en',
       version: '0.1.2',
-      permissions: ['activeTab', 'identity', 'scripting', 'storage', 'tabs'],
-      host_permissions: [
-        'https://oauth2.googleapis.com/*',
-        'https://www.googleapis.com/*',
-      ],
+      permissions: ['activeTab', 'scripting', 'storage', 'tabs'],
       optional_host_permissions: ['https://*/*', 'http://*/*'],
       ...(extensionKey ? { key: extensionKey } : {}),
       icons: {

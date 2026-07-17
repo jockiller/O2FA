@@ -1,4 +1,5 @@
 import { decodeBase32, encodeBase32 } from './base32';
+import { isHotp } from './account';
 import { MigrationPayload as StaticMigrationPayload } from './google-auth-migration.generated.js';
 import type { OtpAccount, OtpAlgorithm, ParsedOtpAccount } from './types';
 
@@ -14,6 +15,7 @@ interface MigrationAccount {
   algorithm?: number;
   digits?: number;
   type?: number;
+  counter?: number | { toNumber(): number };
 }
 
 interface MigrationPayload {
@@ -79,7 +81,8 @@ export async function parseGoogleMigrationUri(raw: string): Promise<ParsedMigrat
   let unsupported = 0;
   for (const entry of payload.otpParameters ?? []) {
     const algorithm = ALGORITHMS[entry.algorithm ?? 0];
-    if ((entry.type ?? 0) !== 2 || !algorithm || !entry.secret?.length) {
+    const type = entry.type ?? 0;
+    if ((type !== 1 && type !== 2) || !algorithm || !entry.secret?.length) {
       unsupported += 1;
       continue;
     }
@@ -87,20 +90,29 @@ export async function parseGoogleMigrationUri(raw: string): Promise<ParsedMigrat
     const inferredIssuer = rawName.includes(':') ? rawName.slice(0, rawName.indexOf(':')).trim() : '';
     const issuer = entry.issuer?.trim() || inferredIssuer || '未命名服务';
     const account = accountName(rawName, issuer) || '未命名账号';
-    accounts.push({
+    const common = {
       issuer,
       account,
       secret: encodeBase32(entry.secret),
       algorithm,
       digits: entry.digits === 2 ? 8 : 6,
-      period: 30,
-    });
+    } as const;
+    if (type === 1) {
+      const counter = typeof entry.counter === 'number' ? entry.counter : entry.counter?.toNumber() ?? 0;
+      if (!Number.isSafeInteger(counter) || counter < 0) {
+        unsupported += 1;
+        continue;
+      }
+      accounts.push({ ...common, type: 'hotp', counter });
+    } else {
+      accounts.push({ ...common, type: 'totp', period: 30 });
+    }
   }
 
-  if (unsupported) warnings.push(`已跳过 ${unsupported} 个 HOTP 或不受支持的账户`);
+  if (unsupported) warnings.push(`已跳过 ${unsupported} 个不受支持的账户`);
   const batchSize = payload.batchSize ?? 1;
   if (batchSize > 1) warnings.push(`这是迁移二维码的第 ${(payload.batchIndex ?? 0) + 1}/${batchSize} 批，请继续导入其余二维码`);
-  if (!accounts.length) throw new Error(warnings[0] ?? '迁移二维码中没有可导入的 TOTP 账户');
+  if (!accounts.length) throw new Error(warnings[0] ?? '迁移二维码中没有可导入的 OTP 账户');
   return { accounts, warnings };
 }
 
@@ -113,8 +125,8 @@ export function createGoogleMigrationUri(accounts: OtpAccount[]): string {
       issuer: account.issuer,
       algorithm: ALGORITHM_CODES[account.algorithm],
       digits: account.digits === 8 ? 2 : 1,
-      type: 2,
-      counter: 0,
+      type: isHotp(account) ? 1 : 2,
+      counter: isHotp(account) ? account.counter : 0,
     })),
     version: 1,
     batchSize: 1,

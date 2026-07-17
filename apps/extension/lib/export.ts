@@ -1,17 +1,22 @@
 import { toOtpAuthUri } from './otpauth';
+import { isHotp } from './account';
 import type { OtpAccount } from './types';
 
-export interface PlaintextExportAccount {
+interface PlaintextExportAccountBase {
   issuer: string;
   account: string;
   secret: string;
   algorithm: OtpAccount['algorithm'];
   digits: OtpAccount['digits'];
-  period: number;
   notes: string;
   keywords: string[];
   otpauthUri: string;
 }
+
+export type PlaintextExportAccount = PlaintextExportAccountBase & (
+  | { type: 'totp'; period: number }
+  | { type: 'hotp'; counter: number }
+);
 
 export interface PlaintextExport {
   format: 'o2fa-plaintext-export';
@@ -25,16 +30,18 @@ export function buildPlaintextExport(accounts: OtpAccount[], now = Date.now()): 
     format: 'o2fa-plaintext-export',
     version: 1,
     exportedAt: new Date(now).toISOString(),
-    accounts: accounts.filter((account) => !account.deletedAt).map((account) => ({
+    accounts: accounts.filter((account) => !account.deletedAt).map((account): PlaintextExportAccount => ({
       issuer: account.issuer,
       account: account.account,
       secret: account.secret,
       algorithm: account.algorithm,
       digits: account.digits,
-      period: account.period,
       notes: account.notes,
       keywords: [...account.keywords],
       otpauthUri: toOtpAuthUri(account),
+      ...(isHotp(account)
+        ? { type: 'hotp' as const, counter: account.counter }
+        : { type: 'totp' as const, period: account.period }),
     })),
   };
 }

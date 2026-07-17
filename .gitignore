@@ -4,6 +4,8 @@ node_modules/
 .wxt/
 coverage/
 dist/
+target/
+apps/mobile/src-tauri/gen/schemas/
 .env.local
 .env.*.local
 *.log

@@ -1,22 +1,8 @@
 import { browser } from 'wxt/browser';
 import {
-  authorizeGoogleDrive,
-  deleteGoogleDriveBackup,
-  deleteGoogleDriveBackupFile,
-  downloadGoogleDriveBackup,
-  downloadGoogleDriveBackupFile,
-  getGoogleDriveBackupMetadata,
-  listGoogleDriveBackupFiles,
-  uploadGoogleDriveBackupFile,
-  upsertGoogleDriveBackup,
-  type GoogleDriveToken,
-} from '../lib/google-drive';
-import {
   normalizeBackupConfig,
   backupVersionFileName,
   type BackupMetadata,
-  type BackupProvider,
-  type BackupProviderConfig,
   type WebDavBackupConfig,
 } from '../lib/backup';
 import {
@@ -52,14 +38,9 @@ const ACTION_ICON_PATHS = {
   16: '/icons/icon-16.png',
   32: '/icons/icon-32.png',
 } as const;
-const DRIVE_TOKEN_KEY = 'o2fa.driveToken';
-const GOOGLE_CONNECTED_KEY = 'o2fa.googleDriveConnected';
 const VAULT_KEY = 'o2fa.vault';
 const AUTO_BACKUP_STATUS_KEY = 'o2fa.autoBackupStatus';
 const AUTO_BACKUP_DELAY_MS = 800;
-const GOOGLE_WEB_CLIENT_ID = import.meta.env.WXT_GOOGLE_WEB_CLIENT_ID?.trim() ?? '';
-const GOOGLE_DRIVE_LOG_PREFIX = '[O2FA Google Drive]';
-let driveToken: GoogleDriveToken | undefined;
 let autoBackupTimer: ReturnType<typeof setTimeout> | undefined;
 let autoBackupRunning = false;
 let autoBackupQueued = false;
@@ -71,85 +52,51 @@ interface ActionImageData extends ImageData {
 
 interface BackupMessage {
   type: 'backup:config:get' | 'backup:status' | 'backup:connect' | 'backup:upload' | 'backup:versions' | 'backup:restore' | 'backup:delete-version' | 'backup:disconnect' | 'backup:auto:set';
-  provider?: BackupProvider;
-  config?: BackupProviderConfig;
+  config?: WebDavBackupConfig;
   password?: string;
   versionId?: string;
 }
 
-async function googleToken(): Promise<GoogleDriveToken> {
-  if (!GOOGLE_WEB_CLIENT_ID) throw Object.assign(new Error('Google OAuth is not configured'), { code: 'google_not_configured' });
-  if (!driveToken) {
-    const stored = await browser.storage.session.get(DRIVE_TOKEN_KEY);
-    const session = stored[DRIVE_TOKEN_KEY];
-    if (session && typeof session === 'object') {
-      driveToken = session as GoogleDriveToken;
-      console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Loaded OAuth token from session storage', {
-        scope: driveToken.scope,
-        expiresInSeconds: Math.max(0, Math.round((driveToken.expiresAt - Date.now()) / 1000)),
-      });
-    }
-  }
-  if (driveToken && driveToken.expiresAt > Date.now() + 30_000) {
-    console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Using valid OAuth token from current browser session');
-    return driveToken;
-  }
-  console.info(GOOGLE_DRIVE_LOG_PREFIX, 'No valid OAuth token; starting authorization');
-  driveToken = await authorizeGoogleDrive(GOOGLE_WEB_CLIENT_ID);
-  await browser.storage.session.set({ [DRIVE_TOKEN_KEY]: driveToken });
-  console.info(GOOGLE_DRIVE_LOG_PREFIX, 'OAuth token saved to session storage', { scope: driveToken.scope });
-  return driveToken;
-}
-
-async function configFor(message: BackupMessage): Promise<BackupProviderConfig> {
+async function configFor(message: BackupMessage): Promise<WebDavBackupConfig> {
   const supplied = normalizeBackupConfig(message.config);
-  if (supplied && supplied.provider === message.provider) return supplied;
-  if (message.provider === 'google-drive') return { provider: 'google-drive' };
-  const stored = message.provider ? (await loadBackupProfiles())[message.provider] : undefined;
+  if (supplied) return supplied;
+  const stored = (await loadBackupProfiles()).webdav;
   if (!stored) throw Object.assign(new Error('Backup provider is not configured'), { code: 'not_configured' });
   return stored;
 }
 
-async function providerMetadata(config: BackupProviderConfig): Promise<BackupMetadata | null> {
-  if (config.provider === 'google-drive') return getGoogleDriveBackupMetadata((await googleToken()).accessToken);
+async function providerMetadata(config: WebDavBackupConfig): Promise<BackupMetadata | null> {
   return getWebDavBackupMetadata(config);
 }
 
-async function uploadBackup(config: BackupProviderConfig, contents: string): Promise<BackupMetadata> {
-  if (config.provider === 'google-drive') return upsertGoogleDriveBackup((await googleToken()).accessToken, contents);
+async function uploadBackup(config: WebDavBackupConfig, contents: string): Promise<BackupMetadata> {
   return uploadWebDavBackup(config, contents);
 }
 
-async function downloadBackup(config: BackupProviderConfig): Promise<string> {
-  if (config.provider === 'google-drive') return downloadGoogleDriveBackup((await googleToken()).accessToken);
+async function downloadBackup(config: WebDavBackupConfig): Promise<string> {
   return downloadWebDavBackup(config);
 }
 
-async function deleteBackup(config: BackupProviderConfig): Promise<boolean> {
-  if (config.provider === 'google-drive') return deleteGoogleDriveBackup((await googleToken()).accessToken);
+async function deleteBackup(config: WebDavBackupConfig): Promise<boolean> {
   return deleteWebDavBackup(config);
 }
 
-async function legacyRemoteBackupHistory(config: BackupProviderConfig): Promise<BackupHistoryEnvelope | undefined> {
+async function legacyRemoteBackupHistory(config: WebDavBackupConfig): Promise<BackupHistoryEnvelope | undefined> {
   const metadata = await providerMetadata(config);
   if (!metadata) return undefined;
   return parseBackupHistory(JSON.parse(await downloadBackup(config)));
 }
 
-async function uploadBackupVersion(config: BackupProviderConfig) {
+async function uploadBackupVersion(config: WebDavBackupConfig) {
   const backup = await exportVaultBackup();
   const fileName = backupVersionFileName(backup.exportedAt);
-  const metadata = config.provider === 'google-drive'
-    ? await uploadGoogleDriveBackupFile((await googleToken()).accessToken, fileName, JSON.stringify(backup))
-    : await uploadWebDavBackupFile(config, fileName, JSON.stringify(backup));
+  const metadata = await uploadWebDavBackupFile(config, fileName, JSON.stringify(backup));
   const version = { id: `file:${fileName}`, createdAt: backup.exportedAt };
   return { metadata, version };
 }
 
-async function remoteBackupVersions(config: BackupProviderConfig) {
-  const files = config.provider === 'google-drive'
-    ? await listGoogleDriveBackupFiles((await googleToken()).accessToken)
-    : await listWebDavBackupFiles(config);
+async function remoteBackupVersions(config: WebDavBackupConfig) {
+  const files = await listWebDavBackupFiles(config);
   const versions = files.map((file) => ({ id: `file:${file.name}`, createdAt: file.createdAt }));
   const legacy = await legacyRemoteBackupHistory(config);
   if (legacy) versions.push(...listBackupVersions(legacy).map((version) => ({
@@ -159,14 +106,12 @@ async function remoteBackupVersions(config: BackupProviderConfig) {
   return versions.sort((left, right) => right.createdAt - left.createdAt);
 }
 
-async function backupForVersion(config: BackupProviderConfig, versionId?: string) {
+async function backupForVersion(config: WebDavBackupConfig, versionId?: string) {
   const selectedId = versionId ?? (await remoteBackupVersions(config))[0]?.id;
   if (!selectedId) throw Object.assign(new Error('Backup not found'), { code: 'backup_not_found' });
   if (selectedId.startsWith('file:')) {
     const fileName = selectedId.slice('file:'.length);
-    const contents = config.provider === 'google-drive'
-      ? await downloadGoogleDriveBackupFile((await googleToken()).accessToken, fileName)
-      : await downloadWebDavBackupFile(config, fileName);
+    const contents = await downloadWebDavBackupFile(config, fileName);
     return selectBackupVersion(parseBackupHistory(JSON.parse(contents)));
   }
   if (selectedId.startsWith('legacy:')) {
@@ -177,11 +122,10 @@ async function backupForVersion(config: BackupProviderConfig, versionId?: string
   throw Object.assign(new Error('Backup not found'), { code: 'backup_not_found' });
 }
 
-async function deleteBackupVersion(config: BackupProviderConfig, versionId: string): Promise<void> {
+async function deleteBackupVersion(config: WebDavBackupConfig, versionId: string): Promise<void> {
   if (versionId.startsWith('file:')) {
     const fileName = versionId.slice('file:'.length);
-    if (config.provider === 'google-drive') await deleteGoogleDriveBackupFile((await googleToken()).accessToken, fileName);
-    else await deleteWebDavBackupFile(config, fileName);
+    await deleteWebDavBackupFile(config, fileName);
     return;
   }
   if (!versionId.startsWith('legacy:')) throw Object.assign(new Error('Backup not found'), { code: 'backup_not_found' });
@@ -237,90 +181,40 @@ function scheduleAutoBackup(): void {
 async function handleBackupMessage(message: BackupMessage) {
   if (message.type === 'backup:config:get') {
     try {
-      return { ok: true, profiles: await loadBackupProfiles(), googleConfigured: Boolean(GOOGLE_WEB_CLIENT_ID) };
+      return { ok: true, profiles: await loadBackupProfiles() };
     } catch {
-      return { ok: true, profiles: {}, googleConfigured: Boolean(GOOGLE_WEB_CLIENT_ID), locked: true };
+      return { ok: true, profiles: {}, locked: true };
     }
-  }
-  if (message.type === 'backup:disconnect' && message.provider === 'google-drive') {
-    driveToken = undefined;
-    await Promise.all([
-      browser.storage.session.remove(DRIVE_TOKEN_KEY),
-      browser.storage.local.remove(GOOGLE_CONNECTED_KEY),
-    ]);
-    console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Disconnected and cleared local connection state');
-    return { ok: true, connected: false };
   }
   if (message.type === 'backup:status') {
-    if (message.provider === 'google-drive') {
-      if (!driveToken) {
-        const stored = await browser.storage.session.get(DRIVE_TOKEN_KEY);
-        const session = stored[DRIVE_TOKEN_KEY];
-        if (session && typeof session === 'object') driveToken = session as GoogleDriveToken;
-      }
-      const storedConnection = await browser.storage.local.get(GOOGLE_CONNECTED_KEY);
-      const connected = Boolean(
-        GOOGLE_WEB_CLIENT_ID
-        && storedConnection[GOOGLE_CONNECTED_KEY] === true,
-      );
-      console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Connection status checked', {
-        googleConfigured: Boolean(GOOGLE_WEB_CLIENT_ID),
-        persistedConnection: storedConnection[GOOGLE_CONNECTED_KEY] === true,
-        hasValidSessionToken: Boolean(driveToken && driveToken.expiresAt > Date.now()),
-        connected,
-      });
-      return {
-        ok: true,
-        connected,
-        googleConfigured: Boolean(GOOGLE_WEB_CLIENT_ID),
-      };
-    }
     try {
       const profiles = await loadBackupProfiles();
-      return { ok: true, connected: Boolean(message.provider && profiles[message.provider]) };
+      return { ok: true, connected: Boolean(profiles.webdav) };
     } catch {
       return { ok: true, connected: false, locked: true };
     }
   }
 
   try {
-    if (!message.provider) throw Object.assign(new Error('Backup provider is required'), { code: 'not_configured' });
     if (message.type === 'backup:disconnect') {
-      await removeBackupProfile(message.provider);
+      await removeBackupProfile('webdav');
       return { ok: true, connected: false };
     }
     const config = await configFor(message);
     if (message.type === 'backup:auto:set') {
-      if (config.provider === 'google-drive') throw Object.assign(new Error('Automatic backup is only available for WebDAV'), { code: 'not_configured' });
       await saveBackupProfile(config);
-      const result = config.autoBackup
-        ? await uploadBackupVersion(config)
-        : undefined;
-      return { ok: true, connected: true, metadata: result?.metadata, version: result?.version };
+      return { ok: true };
     }
     if (message.type === 'backup:connect') {
-      let metadata: BackupMetadata | null;
-      if (config.provider === 'google-drive') {
-        console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Connection requested; validating Drive API access');
-        metadata = await providerMetadata(config);
-      } else {
-        await ensureWebDavBackupFolder(config);
-        await listWebDavBackupFiles(config);
-        metadata = await providerMetadata(config);
-      }
-      if (config.provider !== 'google-drive') await saveBackupProfile(config);
-      else {
-        await browser.storage.local.set({ [GOOGLE_CONNECTED_KEY]: true });
-        console.info(GOOGLE_DRIVE_LOG_PREFIX, 'Drive API validated; connection state saved', {
-          existingBackup: Boolean(metadata),
-        });
-      }
+      await ensureWebDavBackupFolder(config);
+      await listWebDavBackupFiles(config);
+      const metadata = await providerMetadata(config);
+      await saveBackupProfile(config);
       return { ok: true, connected: true, metadata };
     }
     if (message.type === 'backup:upload') {
       const { metadata, version } = await uploadBackupVersion(config);
-      if (config.provider !== 'google-drive') await saveBackupProfile(config);
-      else await browser.storage.local.set({ [GOOGLE_CONNECTED_KEY]: true });
+      await saveBackupProfile(config);
       return { ok: true, connected: true, metadata, version };
     }
     if (message.type === 'backup:versions') {
@@ -339,7 +233,6 @@ async function handleBackupMessage(message: BackupMessage) {
     }
     if (!message.password) throw new Error('Master password is required');
     const accounts = await importVaultBackup(await backupForVersion(config, message.versionId), message.password);
-    if (config.provider === 'google-drive') await browser.storage.local.set({ [GOOGLE_CONNECTED_KEY]: true });
     await updateAllBadges();
     return { ok: true, connected: true, restoredAccounts: accounts.length };
   } catch (error) {
@@ -347,10 +240,10 @@ async function handleBackupMessage(message: BackupMessage) {
     const code = status === 404
       ? 'backup_not_found'
       : error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined;
-    const errorMessage = error instanceof Error ? error.message : 'Google Drive operation failed';
+    const errorMessage = error instanceof Error ? error.message : 'WebDAV operation failed';
     console.error('[O2FA backup]', {
       operation: message.type,
-      provider: message.provider,
+      provider: 'webdav',
       extensionId: browser.runtime.id,
       code,
       status,

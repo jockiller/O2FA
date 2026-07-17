@@ -6,6 +6,11 @@
     "dev": "pnpm --filter @o2fa/extension dev",
     "build": "pnpm --filter @o2fa/extension build",
     "check": "pnpm --filter @o2fa/extension check",
-    "test": "pnpm --filter @o2fa/extension test"
+    "test": "pnpm --filter @o2fa/extension test",
+    "mobile:dev": "pnpm --filter @o2fa/mobile tauri dev",
+    "mobile:android": "pnpm --filter @o2fa/mobile tauri android dev",
+    "mobile:build": "pnpm --filter @o2fa/mobile tauri build",
+    "mobile:build:android": "pnpm --filter @o2fa/mobile build:android",
+    "mobile:check": "pnpm --filter @o2fa/mobile check"
   }
 }

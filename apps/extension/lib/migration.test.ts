@@ -13,6 +13,7 @@ describe('Google Authenticator migration', () => {
       secret: 'JBSWY3DPEE',
       algorithm: 'SHA1',
       digits: 6,
+      type: 'totp',
       period: 30,
     }]);
   });
@@ -25,11 +26,11 @@ describe('Google Authenticator migration', () => {
     const uri = createGoogleMigrationUri([
       {
         id: 'one', issuer: 'Example', account: 'alice@example.com', secret: 'JBSWY3DPEE',
-        algorithm: 'SHA1', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
+        type: 'totp', algorithm: 'SHA1', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
       },
       {
         id: 'two', issuer: 'Work', account: 'bob@example.com', secret: 'JBSWY3DPEHPK3PXP',
-        algorithm: 'SHA256', digits: 8, period: 30, notes: '', keywords: [], createdAt: 2,
+        type: 'hotp', algorithm: 'SHA256', digits: 8, counter: 17, notes: '', keywords: [], createdAt: 2,
       },
     ]);
 
@@ -39,11 +40,11 @@ describe('Google Authenticator migration', () => {
       accounts: [
         {
           issuer: 'Example', account: 'alice@example.com', secret: 'JBSWY3DPEE',
-          algorithm: 'SHA1', digits: 6, period: 30,
+          type: 'totp', algorithm: 'SHA1', digits: 6, period: 30,
         },
         {
           issuer: 'Work', account: 'bob@example.com', secret: 'JBSWY3DPEHPK3PXP',
-          algorithm: 'SHA256', digits: 8, period: 30,
+          type: 'hotp', algorithm: 'SHA256', digits: 8, counter: 17,
         },
       ],
     });

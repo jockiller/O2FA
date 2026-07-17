@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateTotp, secondsRemaining } from './otp';
+import { generateHotp, generateTotp, secondsRemaining } from './otp';
 
 describe('generateTotp', () => {
   const base = {
@@ -22,5 +22,12 @@ describe('generateTotp', () => {
   it('reports the remaining seconds in a period', () => {
     expect(secondsRemaining(30, 29_000)).toBe(1);
     expect(secondsRemaining(30, 30_000)).toBe(30);
+  });
+
+  it.each([
+    [0, '755224'], [1, '287082'], [2, '359152'], [3, '969429'], [4, '338314'],
+    [5, '254676'], [6, '287922'], [7, '162583'], [8, '399871'], [9, '520489'],
+  ])('passes the RFC 4226 HOTP vector at counter %i', async (counter, expected) => {
+    await expect(generateHotp({ ...base, digits: 6, counter })).resolves.toBe(expected);
   });
 });

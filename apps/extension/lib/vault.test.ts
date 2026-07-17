@@ -55,7 +55,6 @@ describe('vault sessions and backups', () => {
     expect(await loadSettings()).toEqual({
       lockMode: 'browser-restart',
       language: 'auto',
-      backupProvider: 'google-drive',
     });
 
     await createVault('correct horse');
@@ -132,5 +131,11 @@ describe('vault sessions and backups', () => {
 
   it('rejects malformed backup envelopes', () => {
     expect(() => validateVaultBackup({ format: 'o2fa-vault-backup', version: 1 })).toThrow('备份文件格式无效');
+    expect(() => validateVaultBackup({
+      format: 'o2fa-encrypted-vault',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      vault: {},
+    })).toThrow('备份文件格式无效');
   });
 });

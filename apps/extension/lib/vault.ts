@@ -1,7 +1,15 @@
 import { browser } from 'wxt/browser';
+import { normalizeStoredAccounts } from './account';
 import type { OtpAccount } from './types';
 import { normalizeBackupProfiles, type BackupProfiles, type BackupProvider, type BackupProviderConfig } from './backup';
 import { loadSettings, saveSettings, type LockMode } from './settings';
+import {
+  isVaultBackupEnvelope,
+  type VaultBackupEnvelope,
+  type VaultRecord,
+} from './vault-format';
+
+export type { VaultBackupEnvelope, VaultRecord } from './vault-format';
 
 const VAULT_KEY = 'o2fa.vault';
 const SESSION_KEY = 'o2fa.sessionKey';
@@ -10,21 +18,6 @@ const BACKUP_PROFILES_KEY = 'o2fa.backupProfiles';
 const ITERATIONS = 600_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-export interface VaultRecord {
-  version: 1;
-  iterations: number;
-  salt: string;
-  iv: string;
-  payload: string;
-}
-
-export interface VaultBackupEnvelope {
-  format: 'o2fa-vault-backup';
-  version: 1;
-  exportedAt: number;
-  vault: VaultRecord;
-}
 
 interface EncryptedPreferencesRecord {
   version: 1;
@@ -112,7 +105,7 @@ async function decrypt(record: VaultRecord, key: CryptoKey): Promise<OtpAccount[
       key,
       fromBase64(record.payload),
     );
-    return JSON.parse(decoder.decode(plain)) as OtpAccount[];
+    return normalizeStoredAccounts(JSON.parse(decoder.decode(plain)));
   } catch {
     throw new Error('密码错误或本地仓库已损坏');
   }
@@ -246,35 +239,9 @@ export async function setLockMode(lockMode: LockMode): Promise<void> {
   await browser.storage.local.remove(REMEMBERED_KEY);
 }
 
-function isBase64(value: unknown): value is string {
-  if (typeof value !== 'string' || !value.length) return false;
-  try {
-    return toBase64(fromBase64(value)) === value;
-  } catch {
-    return false;
-  }
-}
-
-function isVaultRecord(value: unknown): value is VaultRecord {
-  if (!value || typeof value !== 'object') return false;
-  const record = value as Partial<VaultRecord>;
-  if (record.version !== 1 || !Number.isInteger(record.iterations) || (record.iterations ?? 0) <= 0) return false;
-  if (!isBase64(record.salt) || !isBase64(record.iv) || !isBase64(record.payload)) return false;
-  return fromBase64(record.salt).byteLength >= 16
-    && fromBase64(record.iv).byteLength === 12
-    && fromBase64(record.payload).byteLength >= 16;
-}
-
 export function validateVaultBackup(value: unknown): VaultBackupEnvelope {
-  if (!value || typeof value !== 'object') throw new Error('备份文件格式无效');
-  const envelope = value as Partial<VaultBackupEnvelope>;
-  if (
-    envelope.format !== 'o2fa-vault-backup'
-    || envelope.version !== 1
-    || !Number.isFinite(envelope.exportedAt)
-    || !isVaultRecord(envelope.vault)
-  ) throw new Error('备份文件格式无效');
-  return envelope as VaultBackupEnvelope;
+  if (!isVaultBackupEnvelope(value)) throw new Error('备份文件格式无效');
+  return value;
 }
 
 export async function exportVaultBackup(): Promise<VaultBackupEnvelope> {

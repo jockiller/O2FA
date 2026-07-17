@@ -1,6 +1,13 @@
-export type Locale = 'zh-CN' | 'en';
+import { messages as es } from './translations/es';
+import { messages as fr } from './translations/fr';
+import { messages as de } from './translations/de';
+import { messages as ja } from './translations/ja';
+import { messages as ko } from './translations/ko';
+import { messages as ru } from './translations/ru';
+import { messages as ptBR } from './translations/pt-BR';
+import { localeFromLanguageTag, type LanguagePreference, type Locale } from './locales';
 
-export type LanguagePreference = 'auto' | Locale;
+export type { LanguagePreference, Locale } from './locales';
 
 export type TranslationParams = Record<string, string | number>;
 
@@ -16,6 +23,13 @@ const zhCN = {
 
   'brand.slogan': '验证码 一个就够了',
   'boot.openingVault': '正在打开安全仓库...',
+
+  'about.title': '关于 O2FA',
+  'about.entry': '关于 O2FA · v{version}',
+  'about.version': '版本 {version}',
+  'about.description': '安全、简洁且本地优先的双重验证器。',
+  'about.starPrompt': '如果 O2FA 对你有帮助，欢迎在 GitHub 给我们一个 Star。',
+  'about.github': '打开 GitHub',
 
   'auth.createTitle': '创建本地安全仓库',
   'auth.unlockTitle': '解锁安全仓库',
@@ -45,10 +59,12 @@ const zhCN = {
   'account.accountName': '账号',
   'account.secret': 'Base32 密钥',
   'account.secretPlaceholder': '扫描后自动填写，也可手动输入',
+  'account.type': '验证码类型',
   'account.algorithm': '算法',
   'account.digits': '位数',
   'account.digitCount': '{count} 位',
   'account.periodSeconds': '周期（秒）',
+  'account.counter': '当前计数器',
   'account.matchRules': '域名或 IP 匹配规则',
   'account.matchRulesPlaceholder': '例如 gmail google, 192.168.1.10',
   'account.matchRulesHelp': '多条规则用英文逗号分隔；同一条内的关键词需同时匹配',
@@ -70,7 +86,7 @@ const zhCN = {
   'import.useCamera': '使用摄像头',
   'import.useCameraDescription': '扫描其他设备上的二维码',
   'import.bulkTitle': '批量导入账户',
-  'import.accountsRecognized': '已识别 {count} 个 TOTP 账户',
+  'import.accountsRecognized': '已识别 {count} 个 OTP 账户',
   'import.importAccounts': '导入 {count} 个账户',
   'import.cameraTitle': '扫描二维码',
   'import.cameraDescription': '将二维码放入取景框',
@@ -93,8 +109,8 @@ const zhCN = {
   'list.emptyDescription': '扫描网页二维码，几秒钟即可完成',
 
   'export.title': '导出二维码',
-  'export.warning': '这是标准 TOTP 二维码，其他认证器可以扫描。二维码包含完整 2FA 密钥，请勿截图或分享。',
-  'export.qrAlt': '包含当前账号密钥的 TOTP 二维码',
+  'export.warning': '这是标准 OTP 二维码，其他认证器可以扫描。二维码包含完整 2FA 密钥，请勿截图或分享。',
+  'export.qrAlt': '包含当前账号密钥的 OTP 二维码',
   'export.dataTitle': '数据导出',
   'export.dataDescription': '将账号迁移到其他认证器或保存为明文文件。',
   'export.fileButton': '导出明文文件',
@@ -140,17 +156,16 @@ const zhCN = {
   'settings.unlockFirst': '请先在插件弹窗中解锁安全仓库',
 
   'backup.title': '云端备份',
-  'backup.description': '选择 Google Drive 或 WebDAV 保存加密备份。',
+  'backup.description': '使用 WebDAV 保存加密备份。',
   'backup.encryptionNote': '验证码使用主密码加密后上传，备份服务无法读取其中的账号。',
   'backup.connect': '连接备份目标',
   'backup.disconnect': '断开连接',
   'backup.connected': '已连接当前备份目标',
   'backup.notConnected': '尚未连接当前备份目标',
-  'backup.googleNotConfigured': '此构建尚未配置 Google OAuth，发布前需要设置 WXT_GOOGLE_WEB_CLIENT_ID。',
   'backup.notConfigured': '请先填写并连接当前备份目标',
   'backup.invalidEndpoint': '备份地址无效',
   'backup.autoOnChange': '账号变更后自动备份',
-  'backup.autoEnabled': '已开启变更自动备份，并上传当前数据',
+  'backup.autoEnabled': '已开启账号变更自动备份',
   'backup.autoDisabled': '已关闭变更自动备份',
   'backup.webdavUrl': 'WebDAV 服务地址',
   'backup.username': '用户名',
@@ -158,7 +173,6 @@ const zhCN = {
   'backup.folder': '备份文件夹',
   'backup.folderHelp': '支持多级路径，例如 backups/o2fa；不存在时会自动创建。留空则直接使用服务地址。',
   'backup.unlockToLoadConfig': '连接凭据已加密保存。解锁安全仓库后可自动载入。',
-  'backup.invalidClientId': 'Google OAuth Client ID 格式无效',
   'backup.backupNow': '立即备份',
   'backup.manage': '管理备份',
   'backup.managerTitle': '远端备份版本',
@@ -182,10 +196,6 @@ const zhCN = {
   'backup.restoreSuccess': '已从远端恢复备份',
   'backup.disconnectSuccess': '已断开备份目标',
   'backup.noBackup': '当前目标中没有可恢复的备份',
-  'backup.signInFailed': '无法连接 Google Drive',
-  'backup.oauthClientMismatch': 'Google OAuth 客户端与当前扩展 ID（{id}）不匹配。请为构建配置 Chrome 应用商店公钥。',
-  'backup.oauthScopeMissing': 'Google 授权未包含 Drive 应用数据权限，请在 OAuth 数据访问设置中添加 drive.appdata。',
-  'backup.edgeWebClientRequired': 'Edge 需要 Web application OAuth 客户端，并将此地址加入已获授权的重定向 URI：{redirect}',
   'backup.failed': '备份失败',
   'backup.restoreFailed': '恢复失败',
   'backup.restorePassword': '备份主密码',
@@ -231,20 +241,21 @@ const zhCN = {
   'error.invalidBase32': '密钥不是有效的 Base32 编码',
   'error.qrNotFound': '没有在图片中识别到二维码',
   'error.noOtpAuthUri': '二维码中没有有效的 otpauth 地址',
-  'error.totpOnly': '仅支持 TOTP 二维码',
-  'error.missingTotpSecret': '二维码缺少 TOTP 密钥',
+  'error.totpOnly': '仅支持 TOTP 或 HOTP 二维码',
+  'error.missingTotpSecret': '二维码缺少 OTP 密钥',
   'error.missingAccountName': '二维码缺少账号名称',
   'error.unsupportedAlgorithm': '不支持 {algorithm} 摘要算法',
   'error.unsupportedDigits': '仅支持 6 位或 8 位验证码',
   'error.invalidPeriod': '验证码周期无效',
+  'error.invalidHotpCounter': 'HOTP 计数器必须是非负整数',
   'error.invalidMigrationEncoding': '迁移二维码的数据编码无效',
   'error.invalidMigrationQr': '不是有效的 Google Authenticator 迁移二维码',
   'error.missingMigrationAccounts': '迁移二维码缺少账户数据',
   'error.parseMigrationFailed': '无法解析迁移二维码中的账户数据',
-  'error.noImportableAccounts': '迁移二维码中没有可导入的 TOTP 账户',
+  'error.noImportableAccounts': '迁移二维码中没有可导入的 OTP 账户',
   'migration.unnamedService': '未命名服务',
   'migration.unnamedAccount': '未命名账号',
-  'migration.skippedUnsupported': '已跳过 {count} 个 HOTP 或不受支持的账户',
+  'migration.skippedUnsupported': '已跳过 {count} 个不受支持的账户',
   'migration.continueBatch': '这是迁移二维码的第 {current}/{total} 批，请继续导入其余二维码',
 } as const;
 
@@ -262,6 +273,13 @@ const en: Record<TranslationKey, string> = {
 
   'brand.slogan': 'one for 2fa',
   'boot.openingVault': 'Opening secure vault...',
+
+  'about.title': 'About O2FA',
+  'about.entry': 'About O2FA · v{version}',
+  'about.version': 'Version {version}',
+  'about.description': 'A secure, focused, local-first two-factor authenticator.',
+  'about.starPrompt': 'If O2FA is useful to you, consider giving it a Star on GitHub.',
+  'about.github': 'Open GitHub',
 
   'auth.createTitle': 'Create a local secure vault',
   'auth.unlockTitle': 'Unlock secure vault',
@@ -291,10 +309,12 @@ const en: Record<TranslationKey, string> = {
   'account.accountName': 'Account',
   'account.secret': 'Base32 secret',
   'account.secretPlaceholder': 'Filled after scanning, or enter it manually',
+  'account.type': 'Code type',
   'account.algorithm': 'Algorithm',
   'account.digits': 'Digits',
   'account.digitCount': '{count} digits',
   'account.periodSeconds': 'Period (seconds)',
+  'account.counter': 'Current counter',
   'account.matchRules': 'Domain or IP matching rules',
   'account.matchRulesPlaceholder': 'For example, gmail google, 192.168.1.10',
   'account.matchRulesHelp': 'Separate rules with commas; all keywords within one rule must match',
@@ -316,7 +336,7 @@ const en: Record<TranslationKey, string> = {
   'import.useCamera': 'Use camera',
   'import.useCameraDescription': 'Scan a QR code on another device',
   'import.bulkTitle': 'Import accounts',
-  'import.accountsRecognized': '{count} TOTP accounts recognized',
+  'import.accountsRecognized': '{count} OTP accounts recognized',
   'import.importAccounts': 'Import {count} accounts',
   'import.cameraTitle': 'Scan QR code',
   'import.cameraDescription': 'Place the QR code inside the frame',
@@ -339,8 +359,8 @@ const en: Record<TranslationKey, string> = {
   'list.emptyDescription': 'Scan a QR code on a webpage to get started in seconds',
 
   'export.title': 'Export QR code',
-  'export.warning': 'This standard TOTP QR code can be scanned by other authenticators. It contains the complete 2FA secret. Do not capture or share it.',
-  'export.qrAlt': 'TOTP QR code containing the current account secret',
+  'export.warning': 'This standard OTP QR code can be scanned by other authenticators. It contains the complete 2FA secret. Do not capture or share it.',
+  'export.qrAlt': 'OTP QR code containing the current account secret',
   'export.dataTitle': 'Export data',
   'export.dataDescription': 'Move accounts to another authenticator or save them as a plaintext file.',
   'export.fileButton': 'Export plaintext file',
@@ -386,17 +406,16 @@ const en: Record<TranslationKey, string> = {
   'settings.unlockFirst': 'Unlock the secure vault in the extension popup first',
 
   'backup.title': 'Cloud backup',
-  'backup.description': 'Store encrypted backups in Google Drive or WebDAV.',
+  'backup.description': 'Store encrypted backups with WebDAV.',
   'backup.encryptionNote': 'Accounts are encrypted locally with your master password before upload, so the backup service cannot read them.',
   'backup.connect': 'Connect backup target',
   'backup.disconnect': 'Disconnect',
   'backup.connected': 'Current backup target connected',
   'backup.notConnected': 'Current backup target not connected',
-  'backup.googleNotConfigured': 'Google OAuth is not configured in this build. Set WXT_GOOGLE_WEB_CLIENT_ID before release.',
   'backup.notConfigured': 'Complete and connect the current backup target first',
   'backup.invalidEndpoint': 'Invalid backup endpoint',
   'backup.autoOnChange': 'Back up automatically after account changes',
-  'backup.autoEnabled': 'Automatic backup enabled and current data uploaded',
+  'backup.autoEnabled': 'Automatic backup after account changes enabled',
   'backup.autoDisabled': 'Automatic backup disabled',
   'backup.webdavUrl': 'WebDAV server URL',
   'backup.username': 'Username',
@@ -404,7 +423,6 @@ const en: Record<TranslationKey, string> = {
   'backup.folder': 'Backup folder',
   'backup.folderHelp': 'Nested paths such as backups/o2fa are created automatically. Leave blank to use the server URL directly.',
   'backup.unlockToLoadConfig': 'Connection credentials are encrypted. Unlock the vault to load them automatically.',
-  'backup.invalidClientId': 'Invalid Google OAuth Client ID',
   'backup.backupNow': 'Back up now',
   'backup.manage': 'Manage backups',
   'backup.managerTitle': 'Remote backup versions',
@@ -428,10 +446,6 @@ const en: Record<TranslationKey, string> = {
   'backup.restoreSuccess': 'Backup restored from remote storage',
   'backup.disconnectSuccess': 'Backup target disconnected',
   'backup.noBackup': 'No backup was found in the current target',
-  'backup.signInFailed': 'Could not connect to Google Drive',
-  'backup.oauthClientMismatch': 'The Google OAuth client does not match this extension ID ({id}). Configure the Chrome Web Store public key for this build.',
-  'backup.oauthScopeMissing': 'Google authorization did not include Drive app data access. Add drive.appdata in the OAuth data access settings.',
-  'backup.edgeWebClientRequired': 'Edge requires a Web application OAuth client with this authorized redirect URI: {redirect}',
   'backup.failed': 'Backup failed',
   'backup.restoreFailed': 'Restore failed',
   'backup.restorePassword': 'Backup master password',
@@ -477,31 +491,39 @@ const en: Record<TranslationKey, string> = {
   'error.invalidBase32': 'The secret is not valid Base32',
   'error.qrNotFound': 'No QR code was found in the image',
   'error.noOtpAuthUri': 'The QR code does not contain a valid otpauth URI',
-  'error.totpOnly': 'Only TOTP QR codes are supported',
-  'error.missingTotpSecret': 'The QR code is missing a TOTP secret',
+  'error.totpOnly': 'Only TOTP or HOTP QR codes are supported',
+  'error.missingTotpSecret': 'The QR code is missing an OTP secret',
   'error.missingAccountName': 'The QR code is missing an account name',
   'error.unsupportedAlgorithm': 'The {algorithm} digest algorithm is not supported',
   'error.unsupportedDigits': 'Only 6-digit or 8-digit codes are supported',
   'error.invalidPeriod': 'The verification code period is invalid',
+  'error.invalidHotpCounter': 'The HOTP counter must be a non-negative integer',
   'error.invalidMigrationEncoding': 'The migration QR code has invalid data encoding',
   'error.invalidMigrationQr': 'This is not a valid Google Authenticator migration QR code',
   'error.missingMigrationAccounts': 'The migration QR code has no account data',
   'error.parseMigrationFailed': 'Could not parse account data from the migration QR code',
-  'error.noImportableAccounts': 'The migration QR code has no importable TOTP accounts',
+  'error.noImportableAccounts': 'The migration QR code has no importable OTP accounts',
   'migration.unnamedService': 'Unnamed service',
   'migration.unnamedAccount': 'Unnamed account',
-  'migration.skippedUnsupported': 'Skipped {count} HOTP or unsupported accounts',
+  'migration.skippedUnsupported': 'Skipped {count} unsupported accounts',
   'migration.continueBatch': 'This is migration batch {current} of {total}. Continue importing the remaining QR codes.',
 };
 
 const messages: Record<Locale, Record<TranslationKey, string>> = {
   'zh-CN': zhCN,
   en,
+  ja,
+  ko,
+  ru,
+  es,
+  fr,
+  de,
+  'pt-BR': ptBR,
 };
 
 export function resolveLocale(preference: LanguagePreference, browserLanguage = 'en'): Locale {
   if (preference !== 'auto') return preference;
-  return browserLanguage.trim().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+  return localeFromLanguageTag(browserLanguage);
 }
 
 export function translate(locale: Locale, key: TranslationKey, params: TranslationParams = {}): string {

@@ -1,0 +1,5 @@
+{
+  "extensionDescription": {
+    "message": "Autenticador local para TOTP e HOTP com foco em privacidade."
+  }
+}

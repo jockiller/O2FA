@@ -1,13 +1,12 @@
 import { browser } from 'wxt/browser';
-import { DEFAULT_BACKUP_PROVIDER, isBackupProvider, type BackupProvider } from './backup';
+import { isLanguagePreference, type LanguagePreference } from './locales';
 
 export type LockMode = 'browser-restart' | 'never';
-export type AppLanguage = 'auto' | 'zh-CN' | 'en';
+export type AppLanguage = LanguagePreference;
 
 export interface AppSettings {
   lockMode: LockMode;
   language: AppLanguage;
-  backupProvider: BackupProvider;
 }
 
 const SETTINGS_KEY = 'o2fa.settings';
@@ -15,7 +14,6 @@ const SETTINGS_KEY = 'o2fa.settings';
 export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
   lockMode: 'browser-restart',
   language: 'auto',
-  backupProvider: DEFAULT_BACKUP_PROVIDER,
 });
 
 function isLockMode(value: unknown): value is LockMode {
@@ -23,7 +21,7 @@ function isLockMode(value: unknown): value is LockMode {
 }
 
 function isLanguage(value: unknown): value is AppLanguage {
-  return value === 'auto' || value === 'zh-CN' || value === 'en';
+  return isLanguagePreference(value);
 }
 
 function normalizeSettings(value: unknown): AppSettings {
@@ -31,7 +29,6 @@ function normalizeSettings(value: unknown): AppSettings {
   return {
     lockMode: isLockMode(stored.lockMode) ? stored.lockMode : DEFAULT_SETTINGS.lockMode,
     language: isLanguage(stored.language) ? stored.language : DEFAULT_SETTINGS.language,
-    backupProvider: isBackupProvider(stored.backupProvider) ? stored.backupProvider : DEFAULT_SETTINGS.backupProvider,
   };
 }
 

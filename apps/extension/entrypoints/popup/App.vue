@@ -11,6 +11,8 @@ import {
   FileJson,
   FileImage,
   FolderSync,
+  Github,
+  Info,
   KeyRound,
   Link,
   Languages,
@@ -25,6 +27,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Star,
   Trash2,
   X,
   Zap,
@@ -33,12 +36,14 @@ import { browser } from 'wxt/browser';
 import { fillOtpInPage, type FillResult } from '../../lib/autofill';
 import { buildPlaintextExport, plaintextExportFilename } from '../../lib/export';
 import { resolveLocale, translate, type TranslationKey, type TranslationParams } from '../../lib/i18n';
+import { LANGUAGE_OPTIONS } from '../../lib/locales';
+import { isHotp } from '../../lib/account';
 import { createGoogleMigrationUri } from '../../lib/migration';
-import { generateTotp, secondsRemaining } from '../../lib/otp';
+import { advanceHotp, generateOtp, secondsRemaining } from '../../lib/otp';
 import { parseOtpAuthUri, parseOtpImport, toOtpAuthUri, type ParsedOtpImport } from '../../lib/otpauth';
 import { createQrDataUrl, decodeQrImage } from '../../lib/qr';
 import { trashDaysRemaining, withoutExpiredTrash } from '../../lib/trash';
-import type { OtpAccount, ParsedOtpAccount } from '../../lib/types';
+import type { OtpAccount, OtpType, ParsedOtpAccount } from '../../lib/types';
 import { matchScore, matchesSearch, pageKeywords, parsePageUrl, suggestedKeyword } from '../../lib/url-match';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type AppSettings, type LockMode } from '../../lib/settings';
 import {
@@ -47,8 +52,6 @@ import {
   normalizeBackupProfiles,
   permissionOrigin,
   type BackupProfiles,
-  type BackupProvider,
-  type BackupProviderConfig,
   type WebDavBackupConfig,
 } from '../../lib/backup';
 import {
@@ -64,12 +67,16 @@ import {
 
 type Phase = 'boot' | 'setup' | 'locked' | 'ready';
 type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
-type Modal = 'none' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-delete';
+type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete';
+type NavigationDirection = 'forward' | 'backward';
 const POPUP_STATE_KEY = 'o2fa.popupState';
+const VIEW_DEPTH: Record<View, number> = { list: 0, account: 1, bulk: 2, trash: 1, settings: 1 };
 
 const phase = ref<Phase>('boot');
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
 const view = ref<View>('list');
+const navigationDirection = ref<NavigationDirection>('forward');
+const pageTransitionsReady = ref(false);
 const modal = ref<Modal>('none');
 const editingId = ref<string>();
 const busy = ref(false);
@@ -93,7 +100,6 @@ const pendingWarnings = ref<string[]>([]);
 const pendingKeyword = ref('');
 const settingsBusy = ref('');
 const backupConnected = ref(false);
-const googleConfigured = ref(false);
 const backupConfigLocked = ref(false);
 const backupProfiles = ref<BackupProfiles>({});
 const lastBackup = ref('');
@@ -107,12 +113,12 @@ const videoElement = ref<HTMLVideoElement>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let clockTimer: ReturnType<typeof setInterval> | undefined;
 let cameraControls: { stop: () => void } | undefined;
+const hotpInFlight = new Set<string>();
 let popupStateReady = false;
 
 interface BackupResponse {
   ok: boolean;
   connected?: boolean;
-  googleConfigured?: boolean;
   locked?: boolean;
   profiles?: BackupProfiles;
   metadata?: { modifiedTime?: string } | null;
@@ -134,12 +140,14 @@ const webDavForm = reactive<WebDavBackupConfig>({
 });
 
 const addForm = reactive({
+  type: 'totp' as OtpType,
   issuer: '',
   account: '',
   secret: '',
   algorithm: 'SHA1' as OtpAccount['algorithm'],
   digits: 6 as OtpAccount['digits'],
   period: 30,
+  counter: 0,
   notes: '',
   keywords: '',
 });
@@ -159,6 +167,8 @@ interface PopupSessionState {
 const page = computed(() => parsePageUrl(activeTabUrl.value));
 const locale = computed(() => resolveLocale(settings.value.language, browser.i18n.getUILanguage()));
 const tr = (key: TranslationKey, params?: TranslationParams) => translate(locale.value, key, params);
+const extensionVersion = browser.runtime.getManifest().version;
+const pageTransitionName = computed(() => pageTransitionsReady.value ? `page-${navigationDirection.value}` : 'page-initial');
 const editingAccount = computed(() => accounts.value.find((account) => account.id === editingId.value));
 const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
 const trashedAccounts = computed(() => accounts.value.filter((account) => account.deletedAt));
@@ -173,6 +183,15 @@ function notify(text: string, kind: 'ok' | 'error' = 'ok') {
   messageKind.value = kind;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (message.value = ''), 3000);
+}
+
+function openAbout() {
+  modal.value = 'about';
+}
+
+async function openGitHub() {
+  await browser.tabs.create({ url: 'https://github.com/jockiller/O2FA' });
+  closeModal();
 }
 
 async function initialize() {
@@ -195,6 +214,9 @@ async function initialize() {
   } catch (error) {
     phase.value = 'locked';
     notify(localizedError(error, 'toast.initFailed'), 'error');
+  } finally {
+    await nextTick();
+    pageTransitionsReady.value = true;
   }
 }
 
@@ -259,16 +281,16 @@ const errorTranslations: Record<string, TranslationKey> = {
   '密钥不是有效的 Base32 编码': 'error.invalidBase32',
   '没有在图片中识别到二维码': 'error.qrNotFound',
   '二维码中没有有效的 otpauth 地址': 'error.noOtpAuthUri',
-  '仅支持 TOTP 二维码': 'error.totpOnly',
-  '二维码缺少 TOTP 密钥': 'error.missingTotpSecret',
+  '二维码缺少 OTP 密钥': 'error.missingTotpSecret',
   '二维码缺少账号名称': 'error.missingAccountName',
   '仅支持 6 位或 8 位验证码': 'error.unsupportedDigits',
   '验证码周期无效': 'error.invalidPeriod',
+  'HOTP 计数器无效': 'error.invalidHotpCounter',
   '迁移二维码的数据编码无效': 'error.invalidMigrationEncoding',
   '不是有效的 Google Authenticator 迁移二维码': 'error.invalidMigrationQr',
   '迁移二维码缺少账户数据': 'error.missingMigrationAccounts',
   '无法解析迁移二维码中的账户数据': 'error.parseMigrationFailed',
-  '迁移二维码中没有可导入的 TOTP 账户': 'error.noImportableAccounts',
+  '迁移二维码中没有可导入的 OTP 账户': 'error.noImportableAccounts',
 };
 
 function localizedError(error: unknown, fallback: TranslationKey): string {
@@ -280,7 +302,7 @@ function localizedError(error: unknown, fallback: TranslationKey): string {
 }
 
 function localizedWarning(warning: string): string {
-  const skipped = warning.match(/^已跳过 (\d+) 个 HOTP/);
+  const skipped = warning.match(/^已跳过 (\d+) 个不受支持的账户/);
   if (skipped) return tr('migration.skippedUnsupported', { count: Number(skipped[1]) });
   const batch = warning.match(/^这是迁移二维码的第 (\d+)\/(\d+) 批/);
   if (batch) return tr('migration.continueBatch', { current: Number(batch[1]), total: Number(batch[2]) });
@@ -332,7 +354,7 @@ async function lock() {
 
 function resetAddForm() {
   Object.assign(addForm, {
-    issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30,
+    type: 'totp', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0,
     notes: '', keywords: suggestedKeyword(page.value),
   });
 }
@@ -348,9 +370,11 @@ function editAccount(account: OtpAccount) {
     issuer: account.issuer,
     account: account.account,
     secret: account.secret,
+    type: account.type,
     algorithm: account.algorithm,
     digits: account.digits,
-    period: account.period,
+    period: isHotp(account) ? 30 : account.period,
+    counter: isHotp(account) ? account.counter : 0,
     notes: account.notes,
     keywords: account.keywords.join(', '),
   });
@@ -436,11 +460,15 @@ function stopCamera() {
 async function saveAccount() {
   busy.value = true;
   try {
-    const parsed = parseOtpAuthUri(toOtpAuthUri({
+    const common = {
       id: '', createdAt: 0, notes: '', keywords: [],
       issuer: addForm.issuer.trim(), account: addForm.account.trim(), secret: addForm.secret,
-      algorithm: addForm.algorithm, digits: addForm.digits, period: addForm.period,
-    }));
+      algorithm: addForm.algorithm, digits: addForm.digits,
+    };
+    const input: OtpAccount = addForm.type === 'hotp'
+      ? { ...common, type: 'hotp', counter: addForm.counter }
+      : { ...common, type: 'totp', period: addForm.period };
+    const parsed = parseOtpAuthUri(toOtpAuthUri(input));
     if (accounts.value.some((item) => item.id !== editingId.value && item.secret === parsed.secret)) {
       throw new Error(tr('toast.duplicateSecret'));
     }
@@ -498,29 +526,48 @@ async function saveBulkAccounts() {
 }
 
 async function refreshCodes(now = Date.now()) {
-  const entries = await Promise.all(activeAccounts.value.map(async (account) => [account.id, await generateTotp(account, now)] as const));
+  const entries = await Promise.all(activeAccounts.value.map(async (account) => [account.id, await generateOtp(account, now)] as const));
   codes.value = Object.fromEntries(entries);
 }
 
+async function advanceHotpCounter(account: OtpAccount) {
+  if (!isHotp(account)) return;
+  accounts.value = accounts.value.map((item) => item.id === account.id ? advanceHotp(account) : item);
+  await saveAccounts(accounts.value);
+  await refreshCodes();
+}
+
 async function copyCode(account: OtpAccount) {
-  const code = await generateTotp(account);
-  await navigator.clipboard.writeText(code);
-  notify(tr('toast.codeCopied'));
+  if (isHotp(account) && hotpInFlight.has(account.id)) return;
+  if (isHotp(account)) hotpInFlight.add(account.id);
+  try {
+    const code = await generateOtp(account);
+    await navigator.clipboard.writeText(code);
+    await advanceHotpCounter(account);
+    notify(tr('toast.codeCopied'));
+  } finally {
+    hotpInFlight.delete(account.id);
+  }
 }
 
 async function autofill(account: OtpAccount) {
   if (!activeTabId.value) return notify(tr('toast.tabUnavailable'), 'error');
+  if (isHotp(account) && hotpInFlight.has(account.id)) return;
+  if (isHotp(account)) hotpInFlight.add(account.id);
   try {
-    const code = await generateTotp(account);
+    const code = await generateOtp(account);
     const injection = await browser.scripting.executeScript({
       target: { tabId: activeTabId.value },
       func: fillOtpInPage,
       args: [code],
     });
     const result = injection[0]?.result as FillResult | undefined;
+    if (result?.ok) await advanceHotpCounter(account);
     notify(result ? tr(`autofill.${result.reason}` as TranslationKey) : tr('toast.autofillFailed'), result?.ok ? 'ok' : 'error');
   } catch {
     notify(tr('toast.autofillNotAllowed'), 'error');
+  } finally {
+    hotpInFlight.delete(account.id);
   }
 }
 
@@ -620,7 +667,6 @@ async function openSettings() {
   view.value = 'settings';
   try {
     const response = await browser.runtime.sendMessage({ type: 'backup:config:get' }) as BackupResponse;
-    googleConfigured.value = Boolean(response.googleConfigured);
     backupConfigLocked.value = Boolean(response.locked);
     backupProfiles.value = normalizeBackupProfiles(response.profiles);
     const webdav = backupProfiles.value.webdav;
@@ -650,38 +696,20 @@ async function updateLockMode(lockMode: LockMode) {
   }
 }
 
-function currentBackupConfig(): BackupProviderConfig {
-  if (settings.value.backupProvider === 'webdav') return { ...webDavForm };
-  return { provider: 'google-drive' };
+function currentBackupConfig(): WebDavBackupConfig {
+  return { ...webDavForm };
 }
 
-const backupConfigValid = computed(() => {
-  if (settings.value.backupProvider === 'google-drive') return googleConfigured.value;
-  return Boolean(webDavForm.url);
-});
+const backupConfigValid = computed(() => Boolean(webDavForm.url));
 
 async function refreshBackupStatus() {
   const response = await browser.runtime.sendMessage({
     type: 'backup:status',
-    provider: settings.value.backupProvider,
   }) as BackupResponse;
   backupConnected.value = Boolean(response.connected);
-  if (response.googleConfigured !== undefined) googleConfigured.value = response.googleConfigured;
 }
 
-async function selectBackupProvider(provider: BackupProvider) {
-  settings.value = await saveSettings({ backupProvider: provider });
-  lastBackup.value = '';
-  backupManagerOpen.value = false;
-  restorePassword.value = '';
-  backupVersions.value = [];
-  selectedBackupVersion.value = '';
-  deletingBackupVersion.value = '';
-  await refreshBackupStatus();
-}
-
-async function ensureBackupPermission(config: BackupProviderConfig): Promise<boolean> {
-  if (config.provider === 'google-drive') return true;
+async function ensureBackupPermission(config: WebDavBackupConfig): Promise<boolean> {
   try {
     const origin = permissionOrigin(config);
     return browser.permissions.request({ origins: [origin] });
@@ -702,25 +730,18 @@ async function backupRequest(
     if (type !== 'backup:disconnect' && !(await ensureBackupPermission(config))) return;
     const response = await browser.runtime.sendMessage({
       type,
-      provider: settings.value.backupProvider,
       config,
       ...(password ? { password } : {}),
       ...(versionId ? { versionId } : {}),
     }) as BackupResponse;
     if (!response.ok) {
       if (response.code === 'backup_not_found') throw new Error(tr('backup.noBackup'));
-      if (response.code === 'google_not_configured') throw new Error(tr('backup.googleNotConfigured'));
       if (response.code === 'not_configured') throw new Error(tr('backup.notConfigured'));
-      if (response.code === 'oauth_client_mismatch') throw new Error(tr('backup.oauthClientMismatch', { id: browser.runtime.id }));
-      if (response.code === 'oauth_scope_missing') throw new Error(tr('backup.oauthScopeMissing'));
-      if (response.code === 'edge_web_client_required') throw new Error(tr('backup.edgeWebClientRequired', { redirect: browser.identity.getRedirectURL('google') }));
-      if (response.code?.startsWith('oauth_') || response.code === 'token_exchange_failed') throw new Error(response.error || tr('backup.signInFailed'));
       if (response.error === '密码错误或本地仓库已损坏') throw new Error(tr('error.invalidPasswordOrVault'));
       if (response.error === '本地仓库已锁定') throw new Error(tr('settings.unlockFirst'));
-      if (config.provider === 'google-drive' && response.error) throw new Error(response.error);
       throw new Error(type === 'backup:restore' || type === 'backup:versions' ? tr('backup.restoreFailed') : tr('backup.failed'));
     }
-    backupConnected.value = Boolean(response.connected);
+    if (response.connected !== undefined) backupConnected.value = response.connected;
     if (response.version) lastBackup.value = new Date(response.version.createdAt).toISOString();
     else if (response.metadata?.modifiedTime) lastBackup.value = response.metadata.modifiedTime;
     if (type === 'backup:versions') {
@@ -751,7 +772,7 @@ async function backupRequest(
         : '';
       notify(tr('backup.deleteVersionSuccess'));
     }
-    if (type === 'backup:auto:set') notify(tr(config.provider !== 'google-drive' && config.autoBackup ? 'backup.autoEnabled' : 'backup.autoDisabled'));
+    if (type === 'backup:auto:set') notify(tr(config.autoBackup ? 'backup.autoEnabled' : 'backup.autoDisabled'));
     if (type === 'backup:restore') {
       popupStateReady = false;
       await browser.storage.session.remove(POPUP_STATE_KEY);
@@ -791,6 +812,7 @@ function selectVersionToRestore(versionId: string) {
   selectedBackupVersion.value = versionId;
   deletingBackupVersion.value = '';
   restorePassword.value = '';
+  modal.value = 'backup-restore';
 }
 
 function selectVersionToDelete(versionId: string) {
@@ -798,12 +820,6 @@ function selectVersionToDelete(versionId: string) {
   selectedBackupVersion.value = '';
   restorePassword.value = '';
   modal.value = 'backup-delete';
-}
-
-function cancelVersionAction() {
-  deletingBackupVersion.value = '';
-  selectedBackupVersion.value = '';
-  restorePassword.value = '';
 }
 
 function backupVersionTime(versionId: string): string {
@@ -829,7 +845,10 @@ function formatBackupTime(): string {
 }
 
 function closeModal() {
-  if (modal.value === 'backup-delete' && settingsBusy.value === 'backup:delete-version') return;
+  if (
+    (modal.value === 'backup-delete' && settingsBusy.value === 'backup:delete-version')
+    || (modal.value === 'backup-restore' && settingsBusy.value === 'backup:restore')
+  ) return;
   stopCamera();
   modal.value = 'none';
   exportImage.value = '';
@@ -838,6 +857,8 @@ function closeModal() {
   exportingMigration.value = false;
   deletingAccount.value = undefined;
   deletingBackupVersion.value = '';
+  selectedBackupVersion.value = '';
+  restorePassword.value = '';
 }
 
 function goToList() {
@@ -861,6 +882,10 @@ function goToList() {
 watch(tick, async () => {
   await purgeExpiredTrash(tick.value);
   await refreshCodes(tick.value);
+});
+
+watch(view, (next, previous) => {
+  navigationDirection.value = VIEW_DEPTH[next] > VIEW_DEPTH[previous] ? 'forward' : 'backward';
 });
 
 watch(
@@ -894,12 +919,13 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="shell">
-    <section v-if="phase === 'boot'" class="center-state">
+    <Transition :name="pageTransitionName">
+    <section v-if="phase === 'boot'" key="boot" class="center-state">
       <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
       <p>{{ tr('boot.openingVault') }}</p>
     </section>
 
-    <section v-else-if="view === 'settings'" class="page-view settings-view">
+    <section v-else-if="view === 'settings'" key="settings" class="page-view settings-view">
       <header class="page-header">
         <button class="icon-button" :aria-label="tr('common.back')" @click="goToList"><ChevronLeft :size="19" /></button>
         <div class="page-header-copy"><h2>{{ tr('settings.title') }}</h2><p>{{ tr('settings.description') }}</p></div>
@@ -914,30 +940,17 @@ onBeforeUnmount(() => {
           <div v-if="settings.lockMode === 'never'" class="settings-notice warning"><AlertTriangle :size="15" />{{ tr('settings.neverExpireWarning') }}</div>
         </section>
 
-        <section class="popup-settings-section">
-          <div class="popup-section-heading"><Languages :size="18" /><div><strong>{{ tr('settings.languageTitle') }}</strong><small>{{ tr('settings.languageDescription') }}</small></div></div>
-          <select v-model="settings.language" @change="updateLanguage"><option value="auto">{{ tr('settings.languageAuto') }}</option><option value="zh-CN">{{ tr('settings.languageChinese') }}</option><option value="en">{{ tr('settings.languageEnglish') }}</option></select>
-        </section>
-
         <section class="popup-settings-section drive-settings">
           <div class="popup-section-heading"><Cloud :size="18" /><div><strong>{{ tr('backup.title') }}</strong><small>{{ tr('backup.description') }}</small></div></div>
           <div class="settings-notice"><ShieldCheck :size="15" />{{ tr('backup.encryptionNote') }}</div>
-          <div class="provider-tabs" role="tablist">
-            <button :class="{ active: settings.backupProvider === 'google-drive' }" @click="selectBackupProvider('google-drive')"><Cloud :size="15" />Google Drive</button>
-            <button :class="{ active: settings.backupProvider === 'webdav' }" @click="selectBackupProvider('webdav')"><FolderSync :size="15" />WebDAV</button>
-          </div>
-
-          <div v-if="settings.backupProvider === 'google-drive'" class="provider-form">
-            <div v-if="!googleConfigured" class="settings-notice warning"><Cloud :size="15" />{{ tr('backup.googleNotConfigured') }}</div>
-          </div>
-          <div v-else class="provider-form form-grid">
+          <div class="provider-form form-grid">
             <label class="full">{{ tr('backup.webdavUrl') }}<input v-model="webDavForm.url" type="url" placeholder="https://dav.example.com/dav" spellcheck="false" /></label>
             <label>{{ tr('backup.username') }}<input v-model="webDavForm.username" autocomplete="username" /></label>
             <label>{{ tr('backup.password') }}<input v-model="webDavForm.password" type="password" autocomplete="current-password" /></label>
             <label class="full">{{ tr('backup.folder') }}<input v-model="webDavForm.folder" placeholder="o2fa" spellcheck="false" /><small>{{ tr('backup.folderHelp') }}</small></label>
-            <label class="check-row full"><input v-model="webDavForm.autoBackup" type="checkbox" :disabled="!backupConnected || Boolean(settingsBusy)" @change="backupRequest('backup:auto:set')" /><span>{{ tr('backup.autoOnChange') }}</span></label>
+            <label class="check-row full"><input v-model="webDavForm.autoBackup" type="checkbox" :disabled="Boolean(settingsBusy)" @change="backupRequest('backup:auto:set')" /><span>{{ tr('backup.autoOnChange') }}</span></label>
           </div>
-          <div v-if="backupConfigLocked && settings.backupProvider !== 'google-drive'" class="settings-notice warning"><Lock :size="15" />{{ tr('backup.unlockToLoadConfig') }}</div>
+          <div v-if="backupConfigLocked" class="settings-notice warning"><Lock :size="15" />{{ tr('backup.unlockToLoadConfig') }}</div>
           <div class="settings-drive-row"><span class="connection-state" :class="{ connected: backupConnected }"><i></i>{{ backupConnected ? tr('backup.connected') : tr('backup.notConnected') }}</span></div>
           <div class="settings-backup-status">{{ formatBackupTime() }}</div>
           <div class="settings-actions">
@@ -955,11 +968,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <p v-else class="backup-manager-empty">{{ tr('backup.noVersions') }}</p>
-            <div v-if="selectedBackupVersion" class="inline-restore">
-              <strong>{{ tr('backup.confirmRestoreTitle') }}</strong><p>{{ tr('backup.confirmRestoreVersion', { version: backupVersionTime(selectedBackupVersion) }) }}</p>
-              <label>{{ tr('backup.restorePassword') }}<input v-model="restorePassword" type="password" autocomplete="current-password" minlength="6" /></label>
-              <div class="settings-actions"><button class="secondary" @click="cancelVersionAction">{{ tr('common.cancel') }}</button><button class="danger-button" :disabled="restorePassword.length < 6 || Boolean(settingsBusy)" @click="backupRequest('backup:restore', restorePassword, selectedBackupVersion)">{{ settingsBusy === 'backup:restore' ? tr('backup.restoreInProgress') : tr('backup.confirmRestore') }}</button></div>
-            </div>
           </div>
         </section>
 
@@ -971,10 +979,16 @@ onBeforeUnmount(() => {
           </div>
           <small class="export-count">{{ tr('export.activeAccountCount', { count: activeAccounts.length }) }}</small>
         </section>
+
+        <section class="popup-settings-section">
+          <div class="popup-section-heading"><Languages :size="18" /><div><strong>{{ tr('settings.languageTitle') }}</strong><small>{{ tr('settings.languageDescription') }}</small></div></div>
+          <select v-model="settings.language" @change="updateLanguage"><option value="auto">{{ tr('settings.languageAuto') }}</option><option v-for="option in LANGUAGE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select>
+        </section>
+        <button class="about-entry" type="button" @click="openAbout"><Info :size="15" />{{ tr('about.entry', { version: extensionVersion }) }}</button>
       </div>
     </section>
 
-    <section v-else-if="phase === 'setup' || phase === 'locked'" class="auth-view">
+    <section v-else-if="phase === 'setup' || phase === 'locked'" key="auth" class="auth-view">
       <button class="icon-button auth-settings" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="18" /></button>
       <div class="brand-lockup">
         <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
@@ -995,8 +1009,7 @@ onBeforeUnmount(() => {
       <p class="local-note"><Lock :size="14" />{{ tr('auth.localEncryptionNote') }}</p>
     </section>
 
-    <template v-else>
-      <section v-if="view === 'account'" class="page-view">
+    <section v-else-if="view === 'account'" key="account" class="page-view">
         <header class="page-header">
           <button class="icon-button" :aria-label="tr('nav.backToAccounts')" @click="goToList"><ChevronLeft :size="19" /></button>
           <div class="page-header-copy"><h2>{{ tr(editingId ? 'account.editTitle' : 'account.addTitle') }}</h2><p>{{ tr(editingId ? 'account.editDescription' : 'account.addDescription') }}</p></div>
@@ -1016,9 +1029,11 @@ onBeforeUnmount(() => {
             <label>{{ tr('account.serviceName') }}<input v-model="addForm.issuer" required :placeholder="tr('account.servicePlaceholder')" /></label>
             <label>{{ tr('account.accountName') }}<input v-model="addForm.account" required placeholder="name@example.com" /></label>
             <label class="full">{{ tr('account.secret') }}<input v-model="addForm.secret" required autocomplete="off" spellcheck="false" :placeholder="tr('account.secretPlaceholder')" /></label>
+            <label>{{ tr('account.type') }}<select v-model="addForm.type"><option value="totp">TOTP</option><option value="hotp">HOTP</option></select></label>
             <label>{{ tr('account.algorithm') }}<select v-model="addForm.algorithm"><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label>
             <label>{{ tr('account.digits') }}<select v-model.number="addForm.digits"><option :value="6">{{ tr('account.digitCount', { count: 6 }) }}</option><option :value="8">{{ tr('account.digitCount', { count: 8 }) }}</option></select></label>
-            <label>{{ tr('account.periodSeconds') }}<input v-model.number="addForm.period" type="number" min="5" max="300" required /></label>
+            <label v-if="addForm.type === 'totp'">{{ tr('account.periodSeconds') }}<input v-model.number="addForm.period" type="number" min="5" max="300" required /></label>
+            <label v-else>{{ tr('account.counter') }}<input v-model.number="addForm.counter" type="number" min="0" max="9007199254740991" required /></label>
             <label class="full">{{ tr('account.matchRules') }}<input v-model="addForm.keywords" :placeholder="tr('account.matchRulesPlaceholder')" /><small>{{ tr('account.matchRulesHelp') }}</small></label>
             <label class="full">{{ tr('account.notes') }}<input v-model="addForm.notes" :placeholder="tr('common.optional')" /></label>
             <div class="page-actions account-form-actions full">
@@ -1029,7 +1044,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-else-if="view === 'bulk'" class="page-view">
+    <section v-else-if="view === 'bulk'" key="bulk" class="page-view">
         <header class="page-header">
           <button class="icon-button" :aria-label="tr('nav.backToAdd')" @click="view = 'account'"><ChevronLeft :size="19" /></button>
           <div><h2>{{ tr('import.bulkTitle') }}</h2><p>{{ tr('import.accountsRecognized', { count: pendingAccounts.length }) }}</p></div>
@@ -1046,7 +1061,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-else-if="view === 'trash'" class="page-view">
+    <section v-else-if="view === 'trash'" key="trash" class="page-view">
         <header class="page-header">
           <button class="icon-button" :aria-label="tr('nav.backToAccounts')" @click="goToList"><ChevronLeft :size="19" /></button>
           <div class="page-header-copy"><h2>{{ tr('trash.title') }}</h2><p>{{ tr('trash.retentionDescription') }}</p></div>
@@ -1067,9 +1082,9 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <template v-else>
+    <section v-else key="list" class="main-view">
         <header class="topbar">
-          <div class="brand-mini"><img src="/icons/icon-32.png" alt="" /><strong>O2FA</strong></div>
+          <button class="brand-mini" type="button" :title="tr('about.title')" :aria-label="tr('about.title')" @click="openAbout"><img src="/icons/icon-32.png" alt="" /><strong>O2FA</strong></button>
           <div class="top-actions">
             <button class="icon-button" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="17" /></button>
             <button class="icon-button" :title="tr('nav.openTrashWithCount', { count: trashedAccounts.length })" :aria-label="tr('nav.openTrash')" @click="view = 'trash'"><Trash2 :size="17" /></button>
@@ -1087,9 +1102,11 @@ onBeforeUnmount(() => {
         <section v-if="filteredAccounts.length" class="account-list">
           <article v-for="account in filteredAccounts" :key="account.id" class="account-row" :class="{ matched: matchScore(account, page) > 0 }">
             <div class="account-main">
-              <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
-              <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
-              <span class="code-block"><b>{{ codes[account.id] }}</b><i :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i></span>
+              <button class="account-identity" type="button" :title="tr('account.edit')" :aria-label="tr('account.edit')" @click="editAccount(account)">
+                <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
+                <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
+              </button>
+              <button class="code-block" type="button" :title="tr('account.copyCode')" :aria-label="tr('account.copyCode')" @click="copyCode(account)"><b>{{ codes[account.id] }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i><small v-else class="hotp-counter">#{{ account.counter }}</small></button>
             </div>
             <div class="account-actions">
               <button :title="tr('account.copyCode')" @click="copyCode(account)"><Clipboard :size="15" />{{ tr('account.copy') }}</button>
@@ -1106,15 +1123,24 @@ onBeforeUnmount(() => {
           <p>{{ tr(activeAccounts.length ? 'list.noMatchDescription' : 'list.emptyDescription') }}</p>
           <button v-if="!activeAccounts.length" class="primary" @click="openAdd"><Plus :size="17" />{{ tr('nav.addAccount') }}</button>
         </section>
-      </template>
-    </template>
+    </section>
+    </Transition>
 
     <Transition name="toast">
       <div v-if="message" class="toast" :class="messageKind"><Check v-if="messageKind === 'ok'" :size="16" /><X v-else :size="16" />{{ message }}</div>
     </Transition>
 
     <div v-if="modal !== 'none'" class="modal-backdrop" @click.self="closeModal">
-      <section v-if="modal === 'camera'" class="modal-panel camera-panel" aria-modal="true" role="dialog">
+      <section v-if="modal === 'about'" class="modal-panel about-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('about.title') }}</h2><p>{{ tr('about.version', { version: extensionVersion }) }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <img src="/icons/icon-128.png" alt="O2FA" class="about-logo" />
+        <strong class="about-slogan">{{ tr('brand.slogan') }}</strong>
+        <p class="about-description">{{ tr('about.description') }}</p>
+        <p class="star-prompt"><Star :size="14" />{{ tr('about.starPrompt') }}</p>
+        <div class="modal-actions"><button class="secondary" @click="closeModal">{{ tr('common.done') }}</button><button class="primary" @click="openGitHub"><Github :size="15" />{{ tr('about.github') }}</button></div>
+      </section>
+
+      <section v-else-if="modal === 'camera'" class="modal-panel camera-panel" aria-modal="true" role="dialog">
         <header class="modal-header"><div><h2>{{ tr('import.cameraTitle') }}</h2><p>{{ tr('import.cameraDescription') }}</p></div><button class="icon-button" :aria-label="tr('common.back')" @click="stopCamera"><ChevronLeft :size="18" /></button></header>
         <div class="camera-frame"><video ref="videoElement" autoplay muted playsinline></video><span></span></div>
       </section>
@@ -1141,6 +1167,16 @@ onBeforeUnmount(() => {
           <button v-if="!deletingAccount.deletedAt" class="primary" @click="moveToTrash(deletingAccount)"><Trash2 :size="15" />{{ tr('delete.moveToTrash') }}</button>
         </div>
       </section>
+
+      <form v-else-if="modal === 'backup-restore' && selectedBackupVersion" class="modal-panel backup-action-panel" aria-modal="true" role="dialog" @submit.prevent="backupRequest('backup:restore', restorePassword, selectedBackupVersion)">
+        <header class="modal-header"><div><h2>{{ tr('backup.confirmRestoreTitle') }}</h2><p>{{ backupVersionTime(selectedBackupVersion) }}</p></div><button type="button" class="icon-button" :disabled="Boolean(settingsBusy)" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning"><RotateCcw :size="17" /><span>{{ tr('backup.confirmRestoreVersion', { version: backupVersionTime(selectedBackupVersion) }) }}</span></div>
+        <label>{{ tr('backup.restorePassword') }}<input v-model="restorePassword" type="password" autocomplete="current-password" minlength="6" autofocus /></label>
+        <div class="modal-actions">
+          <button type="button" class="secondary" :disabled="Boolean(settingsBusy)" @click="closeModal">{{ tr('common.cancel') }}</button>
+          <button class="primary" :disabled="restorePassword.length < 6 || Boolean(settingsBusy)" type="submit"><RotateCcw :size="15" />{{ settingsBusy === 'backup:restore' ? tr('backup.restoreInProgress') : tr('backup.confirmRestore') }}</button>
+        </div>
+      </form>
 
       <section v-else-if="modal === 'backup-delete' && deletingBackupVersion" class="modal-panel delete-panel" aria-modal="true" role="dialog">
         <header class="modal-header"><div><h2>{{ tr('backup.deleteVersionTitle') }}</h2><p>{{ backupVersionTime(deletingBackupVersion) }}</p></div><button class="icon-button" :disabled="Boolean(settingsBusy)" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
