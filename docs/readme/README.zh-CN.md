@@ -25,7 +25,7 @@ O2FA 是一款面向浏览器和 Android 的开源身份验证器。TOTP 与 HOT
 
 | 客户端 | 状态 | 主要能力 |
 | --- | --- | --- |
-| Chrome / Edge 扩展 | 开发预览 | 网站匹配、复制、自动填写、二维码导入导出、WebDAV 备份 |
+| Chrome / Edge / Firefox 扩展 | 开发预览 | 网站匹配、复制、自动填写、二维码导入导出、WebDAV 备份 |
 | Android 应用 | 开发预览 | 扫码与图片导入、生物识别、文件导出、WebDAV 备份、检查更新 |
 
 两端使用相同的账号结构和加密备份格式。只要主密码一致，就可以跨端恢复备份。
@@ -40,6 +40,8 @@ pnpm build
 ```
 
 打开 `chrome://extensions` 或 `edge://extensions`，启用开发者模式，选择“加载已解压的扩展程序”，然后指定 `apps/extension/dist/chrome-mv3`。
+
+Firefox 115 或更高版本使用 `pnpm build:firefox` 构建。打开 `about:debugging#/runtime/this-firefox`，选择“临时载入附加组件”，然后指定 `apps/extension/dist/firefox-mv3/manifest.json`。临时附加组件会在 Firefox 关闭后移除，正常分发需要 Mozilla 签名。
 
 Android 还需要 Rust、Android SDK、NDK 和 Tauri 2 工具链：
 

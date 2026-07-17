@@ -25,7 +25,7 @@ O2FA ist eine quelloffene Authenticator-App für Browser und Android. TOTP- und 
 
 | Client | Status | Wichtigste Funktionen |
 | --- | --- | --- |
-| Chrome-/Edge-Erweiterung | Entwicklungsversion | Website-Zuordnung, Kopieren, Ausfüllen, QR-Import und -Export, WebDAV |
+| Chrome-/Edge-/Firefox-Erweiterung | Entwicklungsversion | Website-Zuordnung, Kopieren, Ausfüllen, QR-Import und -Export, WebDAV |
 | Android-App | Entwicklungsversion | Kamera- und Bildimport, Biometrie, Dateiexport, WebDAV, Updateprüfung |
 
 Beide Clients verwenden dasselbe Kontomodell und Sicherungsformat. Eine Sicherung kann mit demselben Master-Passwort auf der jeweils anderen Plattform wiederhergestellt werden.
@@ -40,6 +40,8 @@ pnpm build
 ```
 
 Öffnen Sie `chrome://extensions` oder `edge://extensions`, aktivieren Sie den Entwicklermodus, laden Sie eine entpackte Erweiterung und wählen Sie `apps/extension/dist/chrome-mv3` aus.
+
+Für Firefox 115 oder neuer führen Sie `pnpm build:firefox` aus. Öffnen Sie `about:debugging#/runtime/this-firefox`, wählen Sie das Laden eines temporären Add-ons und dann `apps/extension/dist/firefox-mv3/manifest.json`. Temporäre Add-ons werden beim Beenden von Firefox entfernt; für die normale Verteilung ist eine Mozilla-Signatur erforderlich.
 
 Für Android werden außerdem Rust, Android SDK, NDK und die Tauri-2-Werkzeuge benötigt.
 

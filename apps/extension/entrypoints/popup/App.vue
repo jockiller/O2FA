@@ -70,6 +70,7 @@ type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
 type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete';
 type NavigationDirection = 'forward' | 'backward';
 const POPUP_STATE_KEY = 'o2fa.popupState';
+const standaloneImageImport = new URLSearchParams(window.location.search).get('mode') === 'image-import';
 const VIEW_DEPTH: Record<View, number> = { list: 0, account: 1, bulk: 2, trash: 1, settings: 1 };
 
 const phase = ref<Phase>('boot');
@@ -115,6 +116,7 @@ let clockTimer: ReturnType<typeof setInterval> | undefined;
 let cameraControls: { stop: () => void } | undefined;
 const hotpInFlight = new Set<string>();
 let popupStateReady = false;
+let standalonePickerRequested = false;
 
 interface BackupResponse {
   ok: boolean;
@@ -209,7 +211,13 @@ async function initialize() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     activeTabId.value = tab?.id;
     activeTabUrl.value = tab?.url;
-    if (phase.value === 'ready') await restorePopupState();
+    if (phase.value === 'ready') {
+      if (standaloneImageImport) {
+        resetAddForm();
+        editingId.value = undefined;
+        view.value = 'account';
+      } else await restorePopupState();
+    }
     popupStateReady = phase.value === 'ready';
   } catch (error) {
     phase.value = 'locked';
@@ -217,6 +225,7 @@ async function initialize() {
   } finally {
     await nextTick();
     pageTransitionsReady.value = true;
+    requestStandaloneImagePicker();
   }
 }
 
@@ -335,6 +344,13 @@ async function submitPassword() {
     passwordConfirm.value = '';
     await refreshCodes();
     phase.value = 'ready';
+    if (standaloneImageImport) {
+      resetAddForm();
+      editingId.value = undefined;
+      view.value = 'account';
+      await nextTick();
+      requestStandaloneImagePicker();
+    }
   } catch (error) {
     notify(localizedError(error, 'toast.unlockFailed'), 'error');
   } finally {
@@ -412,6 +428,27 @@ async function importFile(event: Event) {
     input.value = '';
     busy.value = false;
   }
+}
+
+function requestStandaloneImagePicker() {
+  if (!standaloneImageImport || standalonePickerRequested || phase.value !== 'ready') return;
+  standalonePickerRequested = true;
+  fileInput.value?.click();
+}
+
+async function chooseImage() {
+  if (import.meta.env.FIREFOX && !standaloneImageImport) {
+    await persistPopupState();
+    await browser.windows.create({
+      url: browser.runtime.getURL('/popup.html?mode=image-import'),
+      type: 'popup',
+      width: 410,
+      height: 650,
+    });
+    return;
+  }
+  standalonePickerRequested = true;
+  fileInput.value?.click();
 }
 
 async function scanCurrentPage() {
@@ -1019,7 +1056,7 @@ onBeforeUnmount(() => {
           <template v-if="!editingId">
             <div class="import-grid">
               <button :disabled="busy" @click="scanCurrentPage"><ScanLine :size="20" /><span><strong>{{ tr('import.scanCurrentPage') }}</strong><small>{{ tr('import.scanCurrentPageDescription') }}</small></span></button>
-              <button :disabled="busy" @click="fileInput?.click()"><FileImage :size="20" /><span><strong>{{ tr('import.chooseImage') }}</strong><small>{{ tr('import.chooseImageDescription') }}</small></span></button>
+              <button type="button" :disabled="busy" @click="chooseImage"><FileImage :size="20" /><span><strong>{{ tr('import.chooseImage') }}</strong><small>{{ tr('import.chooseImageDescription') }}</small></span></button>
               <button :disabled="busy" @click="openCamera"><Camera :size="20" /><span><strong>{{ tr('import.useCamera') }}</strong><small>{{ tr('import.useCameraDescription') }}</small></span></button>
               <input ref="fileInput" class="visually-hidden" type="file" accept="image/*" @change="importFile" />
             </div>

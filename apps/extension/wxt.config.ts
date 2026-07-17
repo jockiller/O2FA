@@ -3,7 +3,7 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   outDir: 'dist',
   modules: ['@wxt-dev/module-vue'],
-  manifest: () => {
+  manifest: ({ browser }) => {
     const extensionKey = process.env.WXT_EXTENSION_KEY?.trim();
     return {
       name: 'O2FA',
@@ -12,7 +12,16 @@ export default defineConfig({
       version: '0.1.2',
       permissions: ['activeTab', 'scripting', 'storage', 'tabs'],
       optional_host_permissions: ['https://*/*', 'http://*/*'],
-      ...(extensionKey ? { key: extensionKey } : {}),
+      ...(browser !== 'firefox' && extensionKey ? { key: extensionKey } : {}),
+      ...(browser === 'firefox' ? {
+        browser_specific_settings: {
+          gecko: {
+            id: 'o2fa-chonggaoxu@gmail.com',
+            strict_min_version: '115.0',
+            data_collection_permissions: { required: ['none'] },
+          },
+        },
+      } : {}),
       icons: {
         16: 'icons/icon-16.png',
         32: 'icons/icon-32.png',

@@ -26,7 +26,7 @@ O2FA is an open-source authenticator for browsers and Android. It keeps TOTP and
 
 | Client | Status | Main capabilities |
 | --- | --- | --- |
-| Chrome / Edge extension | Development preview | Account matching, copy, autofill, QR import/export, WebDAV backup |
+| Chrome / Edge / Firefox extension | Development preview | Account matching, copy, autofill, QR import/export, WebDAV backup |
 | Android app | Development preview | Camera and image import, biometric unlock, file export, WebDAV backup, update checks |
 
 The two clients use the same account model and encrypted backup format. A backup created by either client can be restored by the other with the same master password.
@@ -47,6 +47,14 @@ Open `chrome://extensions` or `edge://extensions`, enable Developer mode, choose
 ```text
 apps/extension/dist/chrome-mv3
 ```
+
+For Firefox 115 or later, build the Firefox MV3 target:
+
+```bash
+pnpm build:firefox
+```
+
+Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `apps/extension/dist/firefox-mv3/manifest.json`. Temporary add-ons are removed when Firefox closes; normal distribution requires a Mozilla-signed package.
 
 ### Android
 
@@ -137,6 +145,9 @@ pnpm check                 # browser extension type check
 pnpm test                  # shared and extension tests
 pnpm mobile:check          # mobile type check
 pnpm dev                   # browser extension development server
+pnpm dev:firefox           # Firefox MV3 development server
+pnpm build:firefox         # Firefox MV3 production build
+pnpm zip:firefox           # Firefox submission packages
 pnpm mobile:android        # Android development target
 ```
 

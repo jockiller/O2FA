@@ -25,7 +25,7 @@ O2FA é um autenticador de código aberto para navegadores e Android. As contas 
 
 | Cliente | Estado | Principais recursos |
 | --- | --- | --- |
-| Extensão para Chrome / Edge | Versão preliminar | Associação a sites, cópia, preenchimento, QR e WebDAV |
+| Extensão para Chrome / Edge / Firefox | Versão preliminar | Associação a sites, cópia, preenchimento, QR e WebDAV |
 | Aplicativo Android | Versão preliminar | Câmera e imagens, biometria, exportação de arquivos, WebDAV e atualizações |
 
 Os dois clientes usam o mesmo modelo de conta e o mesmo formato de backup criptografado. Um backup criado em qualquer cliente pode ser restaurado no outro com a mesma senha mestra.
@@ -40,6 +40,8 @@ pnpm build
 ```
 
 Abra `chrome://extensions` ou `edge://extensions`, ative o modo do desenvolvedor, carregue uma extensão descompactada e selecione `apps/extension/dist/chrome-mv3`.
+
+No Firefox 115 ou mais recente, execute `pnpm build:firefox`, abra `about:debugging#/runtime/this-firefox`, carregue um complemento temporário e selecione `apps/extension/dist/firefox-mv3/manifest.json`. O complemento temporário é removido ao fechar o Firefox; a distribuição normal exige assinatura da Mozilla.
 
 O Android também requer Rust, Android SDK, NDK e as ferramentas do Tauri 2.
 

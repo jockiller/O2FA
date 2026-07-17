@@ -4,7 +4,10 @@
   "packageManager": "pnpm@11.9.0",
   "scripts": {
     "dev": "pnpm --filter @o2fa/extension dev",
+    "dev:firefox": "pnpm --filter @o2fa/extension dev:firefox",
     "build": "pnpm --filter @o2fa/extension build",
+    "build:firefox": "pnpm --filter @o2fa/extension build:firefox",
+    "zip:firefox": "pnpm --filter @o2fa/extension zip:firefox",
     "check": "pnpm --filter @o2fa/extension check",
     "test": "pnpm --filter @o2fa/extension test",
     "mobile:dev": "pnpm --filter @o2fa/mobile tauri dev",

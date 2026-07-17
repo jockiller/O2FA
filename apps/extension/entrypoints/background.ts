@@ -301,7 +301,13 @@ async function updateTabBadge(tabId: number, url?: string): Promise<void> {
 
   await browser.action.setBadgeText({ text: '', tabId });
   if (matched) {
-    await browser.action.setIcon({ imageData: await matchedIcons(), tabId });
+    try {
+      await browser.action.setIcon({ imageData: await matchedIcons(), tabId });
+    } catch {
+      await browser.action.setIcon({ path: ACTION_ICON_PATHS, tabId });
+      await browser.action.setBadgeBackgroundColor({ color: MATCH_DOT_COLOR, tabId });
+      await browser.action.setBadgeText({ text: '\u2022', tabId });
+    }
   } else {
     await browser.action.setIcon({ path: ACTION_ICON_PATHS, tabId });
   }

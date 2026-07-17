@@ -25,7 +25,7 @@ O2FA는 브라우저와 Android를 위한 오픈 소스 인증 앱입니다. TOT
 
 | 클라이언트 | 상태 | 주요 기능 |
 | --- | --- | --- |
-| Chrome / Edge 확장 프로그램 | 개발 프리뷰 | 사이트 매칭, 복사, 자동 입력, QR 가져오기·내보내기, WebDAV |
+| Chrome / Edge / Firefox 확장 프로그램 | 개발 프리뷰 | 사이트 매칭, 복사, 자동 입력, QR 가져오기·내보내기, WebDAV |
 | Android 앱 | 개발 프리뷰 | 카메라·이미지 가져오기, 생체 인증, 파일 내보내기, WebDAV, 업데이트 확인 |
 
 두 클라이언트는 동일한 계정 구조와 암호화 백업 형식을 사용합니다. 같은 마스터 비밀번호를 사용하면 어느 쪽에서 만든 백업이든 복원할 수 있습니다.
@@ -40,6 +40,8 @@ pnpm build
 ```
 
 `chrome://extensions` 또는 `edge://extensions`에서 개발자 모드를 켜고 **압축해제된 확장 프로그램을 로드합니다**를 선택한 다음 `apps/extension/dist/chrome-mv3`를 지정합니다.
+
+Firefox 115 이상에서는 `pnpm build:firefox`를 실행하고 `about:debugging#/runtime/this-firefox`에서 **임시 부가 기능 로드**를 선택한 다음 `apps/extension/dist/firefox-mv3/manifest.json`을 지정합니다. 임시 부가 기능은 Firefox 종료 시 제거되며 일반 배포에는 Mozilla 서명이 필요합니다.
 
 Android 빌드에는 Rust, Android SDK, NDK, Tauri 2 도구 모음도 필요합니다.
 

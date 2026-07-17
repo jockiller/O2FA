@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "wxt",
+    "dev:firefox": "wxt -b firefox --mv3",
     "build": "wxt build",
+    "build:firefox": "wxt build -b firefox --mv3",
+    "zip:firefox": "wxt zip -b firefox --mv3",
     "check": "wxt prepare && vue-tsc --noEmit",
     "generate:proto": "pbjs -t static-module -w es6 -o lib/google-auth-migration.generated.js proto/google-auth-migration.proto && node scripts/fix-protobuf-esm.mjs && pbts -o lib/google-auth-migration.generated.d.ts lib/google-auth-migration.generated.js",
     "test": "vitest run"
