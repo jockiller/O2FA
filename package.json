@@ -1,0 +1,11 @@
+{
+  "name": "o2fa",
+  "private": true,
+  "packageManager": "pnpm@11.9.0",
+  "scripts": {
+    "dev": "pnpm --filter @o2fa/extension dev",
+    "build": "pnpm --filter @o2fa/extension build",
+    "check": "pnpm --filter @o2fa/extension check",
+    "test": "pnpm --filter @o2fa/extension test"
+  }
+}

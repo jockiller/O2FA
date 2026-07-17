@@ -1,0 +1,34 @@
+{
+  "name": "@o2fa/extension",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "check": "wxt prepare && vue-tsc --noEmit",
+    "generate:proto": "pbjs -t static-module -w es6 -o lib/google-auth-migration.generated.js proto/google-auth-migration.proto && node scripts/fix-protobuf-esm.mjs && pbts -o lib/google-auth-migration.generated.d.ts lib/google-auth-migration.generated.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@zxing/browser": "^0.1.5",
+    "@zxing/library": "^0.21.3",
+    "aws4fetch": "^1.0.20",
+    "jsqr": "^1.4.0",
+    "lucide-vue-next": "^0.468.0",
+    "protobufjs": "^8.7.1",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@wxt-dev/module-vue": "^1.0.2",
+    "protobufjs-cli": "^1.3.3",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8",
+    "vue-tsc": "^2.2.0",
+    "wxt": "^0.19.23"
+  }
+}

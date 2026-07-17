@@ -1,0 +1,920 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  ChevronLeft,
+  Clipboard,
+  Cloud,
+  Database,
+  Download,
+  FileImage,
+  FolderSync,
+  KeyRound,
+  Link,
+  Languages,
+  Lock,
+  Pencil,
+  Plus,
+  RotateCcw,
+  RefreshCw,
+  Save,
+  ScanLine,
+  Search,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-vue-next';
+import { browser } from 'wxt/browser';
+import { fillOtpInPage, type FillResult } from '../../lib/autofill';
+import { resolveLocale, translate, type TranslationKey, type TranslationParams } from '../../lib/i18n';
+import { generateTotp, secondsRemaining } from '../../lib/otp';
+import { parseOtpAuthUri, parseOtpImport, toOtpAuthUri, type ParsedOtpImport } from '../../lib/otpauth';
+import { createQrDataUrl, decodeQrImage } from '../../lib/qr';
+import { trashDaysRemaining, withoutExpiredTrash } from '../../lib/trash';
+import type { OtpAccount, ParsedOtpAccount } from '../../lib/types';
+import { matchScore, matchesSearch, pageKeywords, parsePageUrl, suggestedKeyword } from '../../lib/url-match';
+import { DEFAULT_SETTINGS, loadSettings, saveSettings, type AppSettings, type LockMode } from '../../lib/settings';
+import {
+  DEFAULT_BACKUP_FILE,
+  normalizeBackupProfiles,
+  permissionOrigin,
+  type BackupProfiles,
+  type BackupProvider,
+  type BackupProviderConfig,
+  type S3BackupConfig,
+  type WebDavBackupConfig,
+} from '../../lib/backup';
+import {
+  createVault,
+  hasSession,
+  isConfigured,
+  loadAccounts,
+  lockVault,
+  saveAccounts,
+  setLockMode,
+  unlockVault,
+} from '../../lib/vault';
+
+type Phase = 'boot' | 'setup' | 'locked' | 'ready';
+type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
+type Modal = 'none' | 'camera' | 'export' | 'delete';
+
+const phase = ref<Phase>('boot');
+const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
+const view = ref<View>('list');
+const modal = ref<Modal>('none');
+const editingId = ref<string>();
+const busy = ref(false);
+const password = ref('');
+const passwordConfirm = ref('');
+const search = ref('');
+const accounts = ref<OtpAccount[]>([]);
+const codes = ref<Record<string, string>>({});
+const tick = ref(Date.now());
+const message = ref('');
+const messageKind = ref<'ok' | 'error'>('ok');
+const activeTabId = ref<number>();
+const activeTabUrl = ref<string>();
+const exportAccount = ref<OtpAccount>();
+const deletingAccount = ref<OtpAccount>();
+const exportImage = ref('');
+const pendingAccounts = ref<ParsedOtpAccount[]>([]);
+const pendingWarnings = ref<string[]>([]);
+const pendingKeyword = ref('');
+const settingsBusy = ref('');
+const backupConnected = ref(false);
+const googleConfigured = ref(false);
+const backupConfigLocked = ref(false);
+const backupProfiles = ref<BackupProfiles>({});
+const lastBackup = ref('');
+const restoreOpen = ref(false);
+const restorePassword = ref('');
+const fileInput = ref<HTMLInputElement>();
+const videoElement = ref<HTMLVideoElement>();
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+let cameraControls: { stop: () => void } | undefined;
+
+interface BackupResponse {
+  ok: boolean;
+  connected?: boolean;
+  googleConfigured?: boolean;
+  locked?: boolean;
+  profiles?: BackupProfiles;
+  metadata?: { modifiedTime?: string } | null;
+  restoredAccounts?: number;
+  error?: string;
+  code?: string;
+}
+
+const s3Form = reactive<S3BackupConfig>({
+  provider: 's3',
+  endpoint: '',
+  region: 'us-east-1',
+  bucket: '',
+  objectKey: DEFAULT_BACKUP_FILE,
+  accessKeyId: '',
+  secretAccessKey: '',
+  pathStyle: true,
+});
+
+const webDavForm = reactive<WebDavBackupConfig>({
+  provider: 'webdav',
+  url: '',
+  username: '',
+  password: '',
+  fileName: DEFAULT_BACKUP_FILE,
+});
+
+const addForm = reactive({
+  issuer: '',
+  account: '',
+  secret: '',
+  algorithm: 'SHA1' as OtpAccount['algorithm'],
+  digits: 6 as OtpAccount['digits'],
+  period: 30,
+  notes: '',
+  keywords: '',
+});
+
+const page = computed(() => parsePageUrl(activeTabUrl.value));
+const locale = computed(() => resolveLocale(settings.value.language, browser.i18n.getUILanguage()));
+const tr = (key: TranslationKey, params?: TranslationParams) => translate(locale.value, key, params);
+const pageLabel = computed(() => page.value?.hostname ?? tr('list.pageUnavailable'));
+const editingAccount = computed(() => accounts.value.find((account) => account.id === editingId.value));
+const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
+const trashedAccounts = computed(() => accounts.value.filter((account) => account.deletedAt));
+const filteredAccounts = computed(() =>
+  activeAccounts.value
+    .filter((account) => matchesSearch(account, search.value))
+    .sort((a, b) => matchScore(b, page.value) - matchScore(a, page.value) || a.issuer.localeCompare(b.issuer)),
+);
+
+function notify(text: string, kind: 'ok' | 'error' = 'ok') {
+  message.value = text;
+  messageKind.value = kind;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (message.value = ''), 3000);
+}
+
+async function initialize() {
+  try {
+    settings.value = await loadSettings();
+    document.documentElement.lang = locale.value;
+    const configured = await isConfigured();
+    if (!configured) phase.value = 'setup';
+    else if (await hasSession()) {
+      await setLoadedAccounts(await loadAccounts());
+      await refreshCodes();
+      phase.value = 'ready';
+    } else phase.value = 'locked';
+
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    activeTabId.value = tab?.id;
+    activeTabUrl.value = tab?.url;
+  } catch (error) {
+    phase.value = 'locked';
+    notify(localizedError(error, 'toast.initFailed'), 'error');
+  }
+}
+
+const errorTranslations: Record<string, TranslationKey> = {
+  '密码错误或本地仓库已损坏': 'error.invalidPasswordOrVault',
+  '主密码至少需要 6 个字符': 'error.passwordTooShort',
+  '尚未创建本地仓库': 'error.vaultNotCreated',
+  '本地仓库已锁定': 'error.vaultLocked',
+  '密钥不能为空': 'error.emptySecret',
+  '密钥不是有效的 Base32 编码': 'error.invalidBase32',
+  '没有在图片中识别到二维码': 'error.qrNotFound',
+  '二维码中没有有效的 otpauth 地址': 'error.noOtpAuthUri',
+  '仅支持 TOTP 二维码': 'error.totpOnly',
+  '二维码缺少 TOTP 密钥': 'error.missingTotpSecret',
+  '二维码缺少账号名称': 'error.missingAccountName',
+  '仅支持 6 位或 8 位验证码': 'error.unsupportedDigits',
+  '验证码周期无效': 'error.invalidPeriod',
+  '迁移二维码的数据编码无效': 'error.invalidMigrationEncoding',
+  '不是有效的 Google Authenticator 迁移二维码': 'error.invalidMigrationQr',
+  '迁移二维码缺少账户数据': 'error.missingMigrationAccounts',
+  '无法解析迁移二维码中的账户数据': 'error.parseMigrationFailed',
+  '迁移二维码中没有可导入的 TOTP 账户': 'error.noImportableAccounts',
+};
+
+function localizedError(error: unknown, fallback: TranslationKey): string {
+  if (!(error instanceof Error)) return tr(fallback);
+  const key = errorTranslations[error.message];
+  const algorithm = error.message.match(/^不支持 (.+) 摘要算法$/)?.[1];
+  if (algorithm) return tr('error.unsupportedAlgorithm', { algorithm });
+  return key ? tr(key) : error.message || tr(fallback);
+}
+
+function localizedWarning(warning: string): string {
+  const skipped = warning.match(/^已跳过 (\d+) 个 HOTP/);
+  if (skipped) return tr('migration.skippedUnsupported', { count: Number(skipped[1]) });
+  const batch = warning.match(/^这是迁移二维码的第 (\d+)\/(\d+) 批/);
+  if (batch) return tr('migration.continueBatch', { current: Number(batch[1]), total: Number(batch[2]) });
+  return warning;
+}
+
+async function setLoadedAccounts(loaded: OtpAccount[]) {
+  accounts.value = loaded;
+  await purgeExpiredTrash();
+}
+
+async function purgeExpiredTrash(now = Date.now()) {
+  const retained = withoutExpiredTrash(accounts.value, now);
+  if (retained.length === accounts.value.length) return;
+  accounts.value = retained;
+  await saveAccounts(retained);
+}
+
+async function submitPassword() {
+  busy.value = true;
+  try {
+    if (phase.value === 'setup') {
+      if (password.value !== passwordConfirm.value) throw new Error(tr('toast.passwordMismatch'));
+      await createVault(password.value, settings.value.lockMode);
+      accounts.value = [];
+    } else {
+      await setLoadedAccounts(await unlockVault(password.value, settings.value.lockMode));
+    }
+    password.value = '';
+    passwordConfirm.value = '';
+    await refreshCodes();
+    phase.value = 'ready';
+  } catch (error) {
+    notify(localizedError(error, 'toast.unlockFailed'), 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function lock() {
+  await lockVault();
+  accounts.value = [];
+  codes.value = {};
+  view.value = 'list';
+  phase.value = 'locked';
+}
+
+function resetAddForm() {
+  Object.assign(addForm, {
+    issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30,
+    notes: '', keywords: suggestedKeyword(page.value),
+  });
+}
+
+function openAdd() {
+  resetAddForm();
+  editingId.value = undefined;
+  view.value = 'account';
+}
+
+function editAccount(account: OtpAccount) {
+  Object.assign(addForm, {
+    issuer: account.issuer,
+    account: account.account,
+    secret: account.secret,
+    algorithm: account.algorithm,
+    digits: account.digits,
+    period: account.period,
+    notes: account.notes,
+    keywords: account.keywords.join(', '),
+  });
+  editingId.value = account.id;
+  view.value = 'account';
+}
+
+function applyParsed(result: ParsedOtpImport, keyword = '') {
+  if (result.accounts.length === 1) {
+    Object.assign(addForm, result.accounts[0]);
+    addForm.keywords = keyword;
+    editingId.value = undefined;
+    view.value = 'account';
+    if (result.warnings.length) notify(result.warnings.map(localizedWarning).join(locale.value === 'zh-CN' ? '；' : '; '), 'error');
+    return;
+  }
+  pendingAccounts.value = result.accounts;
+  pendingWarnings.value = result.warnings;
+  pendingKeyword.value = keyword;
+  view.value = 'bulk';
+}
+
+async function importFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  busy.value = true;
+  try {
+    const result = await parseOtpImport(await decodeQrImage(file));
+    applyParsed(result);
+    notify(tr('toast.recognizedAccounts', { count: result.accounts.length }));
+  } catch (error) {
+    notify(localizedError(error, 'toast.imageScanFailed'), 'error');
+  } finally {
+    input.value = '';
+    busy.value = false;
+  }
+}
+
+async function scanCurrentPage() {
+  busy.value = true;
+  try {
+    const dataUrl = await browser.tabs.captureVisibleTab(undefined, { format: 'png' });
+    const result = await parseOtpImport(await decodeQrImage(dataUrl));
+    applyParsed(result, suggestedKeyword(page.value));
+    notify(tr('toast.recognizedPageAccounts', { count: result.accounts.length }));
+  } catch (error) {
+    notify(localizedError(error, 'toast.pageQrNotFound'), 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openCamera() {
+  modal.value = 'camera';
+  await nextTick();
+  try {
+    const { BrowserQRCodeReader } = await import('@zxing/browser');
+    const reader = new BrowserQRCodeReader();
+    cameraControls = await reader.decodeFromVideoDevice(undefined, videoElement.value!, async (result) => {
+      if (!result) return;
+      try {
+        const parsed = await parseOtpImport(result.getText());
+        applyParsed(parsed);
+        stopCamera();
+        notify(tr('toast.recognizedAccounts', { count: parsed.accounts.length }));
+      } catch (error) {
+        notify(localizedError(error, 'toast.unsupportedQr'), 'error');
+      }
+    });
+  } catch {
+    modal.value = 'none';
+    notify(tr('toast.cameraUnavailable'), 'error');
+  }
+}
+
+function stopCamera() {
+  cameraControls?.stop();
+  cameraControls = undefined;
+  if (modal.value === 'camera') modal.value = 'none';
+}
+
+async function saveAccount() {
+  busy.value = true;
+  try {
+    const parsed = parseOtpAuthUri(toOtpAuthUri({
+      id: '', createdAt: 0, notes: '', keywords: [],
+      issuer: addForm.issuer.trim(), account: addForm.account.trim(), secret: addForm.secret,
+      algorithm: addForm.algorithm, digits: addForm.digits, period: addForm.period,
+    }));
+    if (accounts.value.some((item) => item.id !== editingId.value && item.secret === parsed.secret)) {
+      throw new Error(tr('toast.duplicateSecret'));
+    }
+    const existing = editingId.value ? accounts.value.find((item) => item.id === editingId.value) : undefined;
+    const account: OtpAccount = {
+      ...parsed,
+      id: existing?.id ?? crypto.randomUUID(),
+      notes: addForm.notes.trim(),
+      keywords: addForm.keywords.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+      createdAt: existing?.createdAt ?? Date.now(),
+    };
+    accounts.value = existing
+      ? accounts.value.map((item) => item.id === existing.id ? account : item)
+      : [...accounts.value, account];
+    await saveAccounts(accounts.value);
+    await refreshCodes();
+    const wasEditing = Boolean(existing);
+    goToList();
+    notify(tr(wasEditing ? 'toast.accountUpdated' : 'toast.accountSaved'));
+  } catch (error) {
+    notify(localizedError(error, 'toast.saveFailed'), 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function saveBulkAccounts() {
+  busy.value = true;
+  try {
+    const knownSecrets = new Set(accounts.value.map((account) => account.secret));
+    const additions: OtpAccount[] = [];
+    for (const parsed of pendingAccounts.value) {
+      if (knownSecrets.has(parsed.secret)) continue;
+      knownSecrets.add(parsed.secret);
+      additions.push({
+        ...parsed,
+        id: crypto.randomUUID(),
+        notes: '',
+        keywords: pendingKeyword.value.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+        createdAt: Date.now(),
+      });
+    }
+    if (!additions.length) throw new Error(tr('toast.allAccountsExist'));
+    accounts.value = [...accounts.value, ...additions];
+    await saveAccounts(accounts.value);
+    await refreshCodes();
+    const skipped = pendingAccounts.value.length - additions.length;
+    goToList();
+    notify(tr(skipped ? 'toast.accountsImportedWithSkipped' : 'toast.accountsImported', { count: additions.length, skipped }));
+  } catch (error) {
+    notify(localizedError(error, 'toast.bulkImportFailed'), 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function refreshCodes(now = Date.now()) {
+  const entries = await Promise.all(activeAccounts.value.map(async (account) => [account.id, await generateTotp(account, now)] as const));
+  codes.value = Object.fromEntries(entries);
+}
+
+async function copyCode(account: OtpAccount) {
+  const code = await generateTotp(account);
+  await navigator.clipboard.writeText(code);
+  notify(tr('toast.codeCopied'));
+}
+
+async function autofill(account: OtpAccount) {
+  if (!activeTabId.value) return notify(tr('toast.tabUnavailable'), 'error');
+  try {
+    const code = await generateTotp(account);
+    const injection = await browser.scripting.executeScript({
+      target: { tabId: activeTabId.value },
+      func: fillOtpInPage,
+      args: [code],
+    });
+    const result = injection[0]?.result as FillResult | undefined;
+    notify(result ? tr(`autofill.${result.reason}` as TranslationKey) : tr('toast.autofillFailed'), result?.ok ? 'ok' : 'error');
+  } catch {
+    notify(tr('toast.autofillNotAllowed'), 'error');
+  }
+}
+
+async function associateCurrentDomain(account: OtpAccount) {
+  const keywords = pageKeywords(page.value);
+  if (!page.value || !keywords.length) return notify(tr('toast.noAssociableHost'), 'error');
+  try {
+    const rule = keywords.join(' ');
+    accounts.value = accounts.value.map((item) => item.id === account.id
+      ? { ...item, keywords: item.keywords.includes(rule) ? item.keywords : [...item.keywords, rule] }
+      : item);
+    await saveAccounts(accounts.value);
+    notify(tr('toast.associatedHost', { host: page.value.hostname }));
+  } catch (error) {
+    notify(localizedError(error, 'toast.associateFailed'), 'error');
+  }
+}
+
+async function openExport(account: OtpAccount) {
+  exportAccount.value = account;
+  exportImage.value = await createQrDataUrl(toOtpAuthUri(account));
+  modal.value = 'export';
+}
+
+function openDelete(account: OtpAccount) {
+  deletingAccount.value = account;
+  modal.value = 'delete';
+}
+
+async function moveToTrash(account: OtpAccount) {
+  accounts.value = accounts.value.map((item) => item.id === account.id ? { ...item, deletedAt: Date.now() } : item);
+  await saveAccounts(accounts.value);
+  await refreshCodes();
+  modal.value = 'none';
+  deletingAccount.value = undefined;
+  goToList();
+  notify(tr('toast.movedToTrash'));
+}
+
+async function permanentlyDelete(account: OtpAccount) {
+  const wasTrashed = Boolean(account.deletedAt);
+  accounts.value = accounts.value.filter((item) => item.id !== account.id);
+  await saveAccounts(accounts.value);
+  await refreshCodes();
+  modal.value = 'none';
+  deletingAccount.value = undefined;
+  if (!wasTrashed) goToList();
+  notify(tr('toast.deletedPermanently'));
+}
+
+async function restoreAccount(account: OtpAccount) {
+  accounts.value = accounts.value.map((item) => {
+    if (item.id !== account.id) return item;
+    const { deletedAt: _deletedAt, ...restored } = item;
+    return restored;
+  });
+  await saveAccounts(accounts.value);
+  await refreshCodes();
+  notify(tr('toast.restored'));
+}
+
+function trashExpiryLabel(account: OtpAccount): string {
+  return tr('trash.expiresInDays', { days: trashDaysRemaining(account) });
+}
+
+async function openSettings() {
+  settings.value = await loadSettings();
+  view.value = 'settings';
+  try {
+    const response = await browser.runtime.sendMessage({ type: 'backup:config:get' }) as BackupResponse;
+    googleConfigured.value = Boolean(response.googleConfigured);
+    backupConfigLocked.value = Boolean(response.locked);
+    backupProfiles.value = normalizeBackupProfiles(response.profiles);
+    const s3 = backupProfiles.value.s3;
+    const webdav = backupProfiles.value.webdav;
+    if (s3?.provider === 's3') Object.assign(s3Form, s3);
+    if (webdav?.provider === 'webdav') Object.assign(webDavForm, webdav);
+    await refreshBackupStatus();
+  } catch {
+    backupConnected.value = false;
+  }
+}
+
+async function updateLanguage() {
+  settings.value = await saveSettings({ language: settings.value.language });
+  document.documentElement.lang = locale.value;
+  notify(tr('settings.saved'));
+}
+
+async function updateLockMode(lockMode: LockMode) {
+  const previous = settings.value.lockMode;
+  settings.value.lockMode = lockMode;
+  try {
+    await setLockMode(lockMode);
+    settings.value = await loadSettings();
+    notify(tr('settings.saved'));
+  } catch (error) {
+    settings.value.lockMode = previous;
+    notify(error instanceof Error && error.message === '请先解锁安全仓库' ? tr('settings.unlockFirst') : tr('toast.saveFailed'), 'error');
+  }
+}
+
+function currentBackupConfig(): BackupProviderConfig {
+  if (settings.value.backupProvider === 's3') return { ...s3Form };
+  if (settings.value.backupProvider === 'webdav') return { ...webDavForm };
+  return { provider: 'google-drive' };
+}
+
+const backupConfigValid = computed(() => {
+  if (settings.value.backupProvider === 'google-drive') return googleConfigured.value;
+  if (settings.value.backupProvider === 's3') {
+    return Boolean(s3Form.endpoint && s3Form.region && s3Form.bucket && s3Form.objectKey && s3Form.accessKeyId && s3Form.secretAccessKey);
+  }
+  return Boolean(webDavForm.url && webDavForm.fileName);
+});
+
+async function refreshBackupStatus() {
+  const response = await browser.runtime.sendMessage({
+    type: 'backup:status',
+    provider: settings.value.backupProvider,
+  }) as BackupResponse;
+  backupConnected.value = Boolean(response.connected);
+  if (response.googleConfigured !== undefined) googleConfigured.value = response.googleConfigured;
+}
+
+async function selectBackupProvider(provider: BackupProvider) {
+  settings.value = await saveSettings({ backupProvider: provider });
+  lastBackup.value = '';
+  restoreOpen.value = false;
+  restorePassword.value = '';
+  await refreshBackupStatus();
+}
+
+async function ensureBackupPermission(config: BackupProviderConfig): Promise<boolean> {
+  if (config.provider === 'google-drive') return true;
+  try {
+    const origin = permissionOrigin(config);
+    return browser.permissions.request({ origins: [origin] });
+  } catch {
+    notify(tr('backup.invalidEndpoint'), 'error');
+    return false;
+  }
+}
+
+async function backupRequest(type: 'backup:connect' | 'backup:upload' | 'backup:restore' | 'backup:disconnect', password?: string) {
+  settingsBusy.value = type;
+  try {
+    const config = currentBackupConfig();
+    if (type !== 'backup:disconnect' && !(await ensureBackupPermission(config))) return;
+    const response = await browser.runtime.sendMessage({
+      type,
+      provider: settings.value.backupProvider,
+      config,
+      ...(password ? { password } : {}),
+    }) as BackupResponse;
+    if (!response.ok) {
+      if (response.code === 'backup_not_found') throw new Error(tr('backup.noBackup'));
+      if (response.code === 'google_not_configured') throw new Error(tr('backup.googleNotConfigured'));
+      if (response.code === 'not_configured') throw new Error(tr('backup.notConfigured'));
+      if (response.code?.startsWith('oauth_') || response.code === 'token_exchange_failed') throw new Error(tr('backup.signInFailed'));
+      if (response.error === '密码错误或本地仓库已损坏') throw new Error(tr('error.invalidPasswordOrVault'));
+      if (response.error === '本地仓库已锁定') throw new Error(tr('settings.unlockFirst'));
+      throw new Error(type === 'backup:restore' ? tr('backup.restoreFailed') : tr('backup.failed'));
+    }
+    backupConnected.value = Boolean(response.connected);
+    if (response.metadata?.modifiedTime) lastBackup.value = response.metadata.modifiedTime;
+    if (type === 'backup:connect') notify(tr('backup.connected'));
+    if (type === 'backup:upload') notify(tr('backup.success'));
+    if (type === 'backup:disconnect') notify(tr('backup.disconnectSuccess'));
+    if (type === 'backup:restore') {
+      restoreOpen.value = false;
+      restorePassword.value = '';
+      phase.value = 'locked';
+      accounts.value = [];
+      codes.value = {};
+      view.value = 'list';
+      notify(tr('backup.restoredAccounts', { count: response.restoredAccounts ?? 0 }));
+    }
+  } catch (error) {
+    notify(error instanceof Error ? error.message : tr(type === 'backup:restore' ? 'backup.restoreFailed' : 'backup.failed'), 'error');
+  } finally {
+    settingsBusy.value = '';
+  }
+}
+
+function formatBackupTime(): string {
+  if (!lastBackup.value) return tr('backup.neverBackedUp');
+  const time = new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(lastBackup.value));
+  return tr('backup.lastBackup', { time });
+}
+
+function closeModal() {
+  stopCamera();
+  modal.value = 'none';
+  exportImage.value = '';
+  exportAccount.value = undefined;
+  deletingAccount.value = undefined;
+}
+
+function goToList() {
+  stopCamera();
+  modal.value = 'none';
+  view.value = 'list';
+  restoreOpen.value = false;
+  restorePassword.value = '';
+  settingsBusy.value = '';
+  editingId.value = undefined;
+  pendingAccounts.value = [];
+  pendingWarnings.value = [];
+  pendingKeyword.value = '';
+  deletingAccount.value = undefined;
+}
+
+watch(tick, async () => {
+  await purgeExpiredTrash(tick.value);
+  await refreshCodes(tick.value);
+});
+
+onMounted(() => {
+  initialize();
+  clockTimer = setInterval(() => (tick.value = Date.now()), 1000);
+});
+
+onBeforeUnmount(() => {
+  clearInterval(clockTimer);
+  clearTimeout(toastTimer);
+  cameraControls?.stop();
+});
+</script>
+
+<template>
+  <main class="shell">
+    <section v-if="phase === 'boot'" class="center-state">
+      <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
+      <p>{{ tr('boot.openingVault') }}</p>
+    </section>
+
+    <section v-else-if="view === 'settings'" class="page-view settings-view">
+      <header class="page-header">
+        <button class="icon-button" :aria-label="tr('common.back')" @click="goToList"><ChevronLeft :size="19" /></button>
+        <div class="page-header-copy"><h2>{{ tr('settings.title') }}</h2><p>{{ tr('settings.description') }}</p></div>
+      </header>
+      <div class="settings-content">
+        <section class="popup-settings-section">
+          <div class="popup-section-heading"><ShieldCheck :size="18" /><div><strong>{{ tr('settings.lockPolicyTitle') }}</strong><small>{{ tr('settings.lockPolicyDescription') }}</small></div></div>
+          <div class="popup-segmented">
+            <button :class="{ active: settings.lockMode === 'browser-restart' }" @click="updateLockMode('browser-restart')"><Lock :size="14" />{{ tr('settings.lockOnBrowserRestart') }}</button>
+            <button :class="{ active: settings.lockMode === 'never' }" @click="updateLockMode('never')">{{ tr('settings.neverExpire') }}</button>
+          </div>
+          <div v-if="settings.lockMode === 'never'" class="settings-notice warning"><AlertTriangle :size="15" />{{ tr('settings.neverExpireWarning') }}</div>
+        </section>
+
+        <section class="popup-settings-section">
+          <div class="popup-section-heading"><Languages :size="18" /><div><strong>{{ tr('settings.languageTitle') }}</strong><small>{{ tr('settings.languageDescription') }}</small></div></div>
+          <select v-model="settings.language" @change="updateLanguage"><option value="auto">{{ tr('settings.languageAuto') }}</option><option value="zh-CN">{{ tr('settings.languageChinese') }}</option><option value="en">{{ tr('settings.languageEnglish') }}</option></select>
+        </section>
+
+        <section class="popup-settings-section drive-settings">
+          <div class="popup-section-heading"><Cloud :size="18" /><div><strong>{{ tr('backup.title') }}</strong><small>{{ tr('backup.description') }}</small></div></div>
+          <div class="settings-notice"><ShieldCheck :size="15" />{{ tr('backup.encryptionNote') }}</div>
+          <div class="provider-tabs" role="tablist">
+            <button :class="{ active: settings.backupProvider === 'google-drive' }" @click="selectBackupProvider('google-drive')"><Cloud :size="15" />Google Drive</button>
+            <button :class="{ active: settings.backupProvider === 's3' }" @click="selectBackupProvider('s3')"><Database :size="15" />S3</button>
+            <button :class="{ active: settings.backupProvider === 'webdav' }" @click="selectBackupProvider('webdav')"><FolderSync :size="15" />WebDAV</button>
+          </div>
+
+          <div v-if="settings.backupProvider === 'google-drive'" class="provider-form">
+            <div class="settings-notice" :class="{ warning: !googleConfigured }"><Cloud :size="15" />{{ tr(googleConfigured ? 'backup.googleReady' : 'backup.googleNotConfigured') }}</div>
+          </div>
+          <div v-else-if="settings.backupProvider === 's3'" class="provider-form form-grid">
+            <label class="full">{{ tr('backup.s3Endpoint') }}<input v-model="s3Form.endpoint" type="url" placeholder="https://s3.example.com" spellcheck="false" /></label>
+            <label>{{ tr('backup.s3Region') }}<input v-model="s3Form.region" placeholder="us-east-1" spellcheck="false" /></label>
+            <label>{{ tr('backup.s3Bucket') }}<input v-model="s3Form.bucket" placeholder="o2fa" spellcheck="false" /></label>
+            <label class="full">{{ tr('backup.filePath') }}<input v-model="s3Form.objectKey" spellcheck="false" /></label>
+            <label>{{ tr('backup.s3AccessKey') }}<input v-model="s3Form.accessKeyId" autocomplete="off" spellcheck="false" /></label>
+            <label>{{ tr('backup.s3SecretKey') }}<input v-model="s3Form.secretAccessKey" type="password" autocomplete="off" /></label>
+            <label class="check-row full"><input v-model="s3Form.pathStyle" type="checkbox" /><span>{{ tr('backup.s3PathStyle') }}</span></label>
+          </div>
+          <div v-else class="provider-form form-grid">
+            <label class="full">{{ tr('backup.webdavUrl') }}<input v-model="webDavForm.url" type="url" placeholder="https://dav.example.com/backups" spellcheck="false" /></label>
+            <label>{{ tr('backup.username') }}<input v-model="webDavForm.username" autocomplete="username" /></label>
+            <label>{{ tr('backup.password') }}<input v-model="webDavForm.password" type="password" autocomplete="current-password" /></label>
+            <label class="full">{{ tr('backup.filePath') }}<input v-model="webDavForm.fileName" spellcheck="false" /></label>
+          </div>
+          <div v-if="backupConfigLocked && settings.backupProvider !== 'google-drive'" class="settings-notice warning"><Lock :size="15" />{{ tr('backup.unlockToLoadConfig') }}</div>
+          <div class="settings-drive-row"><span class="connection-state" :class="{ connected: backupConnected }"><i></i>{{ backupConnected ? tr('backup.connected') : tr('backup.notConnected') }}</span></div>
+          <div class="settings-backup-status">{{ formatBackupTime() }}</div>
+          <div class="settings-actions">
+            <button v-if="!backupConnected" class="primary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="backupRequest('backup:connect')"><Cloud :size="15" />{{ tr('backup.connect') }}</button>
+            <button v-else class="secondary" :disabled="Boolean(settingsBusy)" @click="backupRequest('backup:disconnect')"><X :size="15" />{{ tr('backup.disconnect') }}</button>
+            <button class="primary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="backupRequest('backup:upload')"><RefreshCw :size="15" :class="{ spinning: settingsBusy === 'backup:upload' }" />{{ settingsBusy === 'backup:upload' ? tr('backup.inProgress') : tr('backup.backupNow') }}</button>
+            <button class="secondary" :disabled="Boolean(settingsBusy) || !backupConfigValid" @click="restoreOpen = !restoreOpen"><RefreshCw :size="15" />{{ tr('backup.restore') }}</button>
+          </div>
+          <div v-if="restoreOpen" class="inline-restore">
+            <strong>{{ tr('backup.confirmRestoreTitle') }}</strong><p>{{ tr('backup.confirmRestoreDescription') }}</p>
+            <label>{{ tr('backup.restorePassword') }}<input v-model="restorePassword" type="password" autocomplete="current-password" minlength="6" /></label>
+            <div class="settings-actions"><button class="secondary" @click="restoreOpen = false">{{ tr('common.cancel') }}</button><button class="danger-button" :disabled="restorePassword.length < 6 || Boolean(settingsBusy)" @click="backupRequest('backup:restore', restorePassword)">{{ settingsBusy === 'backup:restore' ? tr('backup.restoreInProgress') : tr('backup.confirmRestore') }}</button></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section v-else-if="phase === 'setup' || phase === 'locked'" class="auth-view">
+      <button class="icon-button auth-settings" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="18" /></button>
+      <div class="brand-lockup">
+        <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
+        <div><h1>O2FA</h1><p>{{ tr('brand.slogan') }}</p></div>
+      </div>
+      <div class="auth-copy">
+        <h2>{{ tr(phase === 'setup' ? 'auth.createTitle' : 'auth.unlockTitle') }}</h2>
+        <p v-if="phase === 'setup'">{{ tr('auth.createDescription') }}</p>
+        <p v-else>{{ tr('auth.unlockDescription') }}</p>
+      </div>
+      <form class="form-stack" @submit.prevent="submitPassword">
+        <label>{{ tr('auth.masterPassword') }}<input v-model="password" type="password" autocomplete="current-password" minlength="6" required autofocus /></label>
+        <label v-if="phase === 'setup'">{{ tr('auth.confirmPassword') }}<input v-model="passwordConfirm" type="password" autocomplete="new-password" minlength="6" required /></label>
+        <button class="primary wide" :disabled="busy" type="submit">
+          <KeyRound :size="17" />{{ tr(phase === 'setup' ? 'auth.createAndEnter' : 'auth.unlock') }}
+        </button>
+      </form>
+      <p class="local-note"><Lock :size="14" />{{ tr('auth.localEncryptionNote') }}</p>
+    </section>
+
+    <template v-else>
+      <section v-if="view === 'account'" class="page-view">
+        <header class="page-header">
+          <button class="icon-button" :aria-label="tr('nav.backToAccounts')" @click="goToList"><ChevronLeft :size="19" /></button>
+          <div class="page-header-copy"><h2>{{ tr(editingId ? 'account.editTitle' : 'account.addTitle') }}</h2><p>{{ tr(editingId ? 'account.editDescription' : 'account.addDescription') }}</p></div>
+          <button v-if="editingAccount" class="icon-button" :title="tr('export.title')" :aria-label="tr('export.title')" @click="openExport(editingAccount)"><Download :size="17" /></button>
+        </header>
+        <div class="page-content">
+          <template v-if="!editingId">
+            <div class="import-grid">
+              <button :disabled="busy" @click="scanCurrentPage"><ScanLine :size="20" /><span><strong>{{ tr('import.scanCurrentPage') }}</strong><small>{{ tr('import.scanCurrentPageDescription') }}</small></span></button>
+              <button :disabled="busy" @click="fileInput?.click()"><FileImage :size="20" /><span><strong>{{ tr('import.chooseImage') }}</strong><small>{{ tr('import.chooseImageDescription') }}</small></span></button>
+              <button :disabled="busy" @click="openCamera"><Camera :size="20" /><span><strong>{{ tr('import.useCamera') }}</strong><small>{{ tr('import.useCameraDescription') }}</small></span></button>
+              <input ref="fileInput" class="visually-hidden" type="file" accept="image/*" @change="importFile" />
+            </div>
+            <div class="divider"><span>{{ tr('account.info') }}</span></div>
+          </template>
+          <form class="form-grid" @submit.prevent="saveAccount">
+            <label>{{ tr('account.serviceName') }}<input v-model="addForm.issuer" required :placeholder="tr('account.servicePlaceholder')" /></label>
+            <label>{{ tr('account.accountName') }}<input v-model="addForm.account" required placeholder="name@example.com" /></label>
+            <label class="full">{{ tr('account.secret') }}<input v-model="addForm.secret" required autocomplete="off" spellcheck="false" :placeholder="tr('account.secretPlaceholder')" /></label>
+            <label>{{ tr('account.algorithm') }}<select v-model="addForm.algorithm"><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label>
+            <label>{{ tr('account.digits') }}<select v-model.number="addForm.digits"><option :value="6">{{ tr('account.digitCount', { count: 6 }) }}</option><option :value="8">{{ tr('account.digitCount', { count: 8 }) }}</option></select></label>
+            <label>{{ tr('account.periodSeconds') }}<input v-model.number="addForm.period" type="number" min="5" max="300" required /></label>
+            <label class="full">{{ tr('account.matchRules') }}<input v-model="addForm.keywords" :placeholder="tr('account.matchRulesPlaceholder')" /><small>{{ tr('account.matchRulesHelp') }}</small></label>
+            <label class="full">{{ tr('account.notes') }}<input v-model="addForm.notes" :placeholder="tr('common.optional')" /></label>
+            <div class="page-actions account-form-actions full">
+              <button v-if="editingAccount" type="button" class="danger-button" @click="openDelete(editingAccount)"><Trash2 :size="16" />{{ tr('account.delete') }}</button>
+              <span class="form-submit-actions"><button type="button" class="secondary" @click="goToList">{{ tr('common.cancel') }}</button><button class="primary" :disabled="busy" type="submit"><Check :size="16" />{{ tr(editingId ? 'account.saveChanges' : 'account.saveNew') }}</button></span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section v-else-if="view === 'bulk'" class="page-view">
+        <header class="page-header">
+          <button class="icon-button" :aria-label="tr('nav.backToAdd')" @click="view = 'account'"><ChevronLeft :size="19" /></button>
+          <div><h2>{{ tr('import.bulkTitle') }}</h2><p>{{ tr('import.accountsRecognized', { count: pendingAccounts.length }) }}</p></div>
+        </header>
+        <div class="page-content bulk-page-content">
+          <div v-if="pendingWarnings.length" class="warning"><ShieldCheck :size="17" /><span>{{ pendingWarnings.map(localizedWarning).join(locale === 'zh-CN' ? '；' : '; ') }}</span></div>
+          <div class="bulk-list">
+            <div v-for="account in pendingAccounts" :key="`${account.issuer}:${account.account}:${account.secret}`" class="bulk-account">
+              <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
+              <span><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
+            </div>
+          </div>
+          <div class="page-actions"><button class="secondary" @click="goToList">{{ tr('common.cancel') }}</button><button class="primary" :disabled="busy" @click="saveBulkAccounts"><Check :size="16" />{{ tr('import.importAccounts', { count: pendingAccounts.length }) }}</button></div>
+        </div>
+      </section>
+
+      <section v-else-if="view === 'trash'" class="page-view">
+        <header class="page-header">
+          <button class="icon-button" :aria-label="tr('nav.backToAccounts')" @click="goToList"><ChevronLeft :size="19" /></button>
+          <div class="page-header-copy"><h2>{{ tr('trash.title') }}</h2><p>{{ tr('trash.retentionDescription') }}</p></div>
+        </header>
+        <div class="page-content trash-page-content">
+          <div v-if="trashedAccounts.length" class="warning"><Trash2 :size="17" /><span>{{ tr('trash.warning') }}</span></div>
+          <div v-if="trashedAccounts.length" class="trash-list">
+            <article v-for="account in trashedAccounts" :key="account.id" class="trash-account">
+              <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
+              <span class="trash-account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small><small class="expiry-copy">{{ trashExpiryLabel(account) }}</small></span>
+              <span class="trash-actions">
+                <button class="icon-button" :title="tr('trash.restore')" :aria-label="tr('trash.restore')" @click="restoreAccount(account)"><RotateCcw :size="16" /></button>
+                <button class="icon-button danger-icon" :title="tr('trash.deletePermanently')" :aria-label="tr('trash.deletePermanently')" @click="openDelete(account)"><Trash2 :size="16" /></button>
+              </span>
+            </article>
+          </div>
+          <div v-else class="empty-state trash-empty"><div class="empty-visual"><Trash2 :size="30" /></div><h2>{{ tr('trash.emptyTitle') }}</h2><p>{{ tr('trash.emptyDescription') }}</p></div>
+        </div>
+      </section>
+
+      <template v-else>
+        <header class="topbar">
+          <div class="brand-mini"><img src="/icons/icon-32.png" alt="" /><strong>O2FA</strong></div>
+          <div class="top-actions">
+            <button class="icon-button" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="17" /></button>
+            <button class="icon-button" :title="tr('nav.openTrashWithCount', { count: trashedAccounts.length })" :aria-label="tr('nav.openTrash')" @click="view = 'trash'"><Trash2 :size="17" /></button>
+            <button class="icon-button" :title="tr('nav.lock')" :aria-label="tr('nav.lock')" @click="lock"><Lock :size="17" /></button>
+            <button class="icon-button dark" :title="tr('nav.addAccount')" :aria-label="tr('nav.addAccount')" @click="openAdd"><Plus :size="18" /></button>
+          </div>
+        </header>
+
+        <section class="context-bar"><Zap :size="14" /><span>{{ tr('list.match') }}</span><strong>{{ pageLabel }}</strong></section>
+        <div class="search-box">
+          <Search :size="17" />
+          <input v-model="search" type="search" :placeholder="tr('list.searchPlaceholder')" :aria-label="tr('list.searchLabel')" />
+          <button v-if="search" class="clear-search" :aria-label="tr('list.clearSearch')" @click="search = ''"><X :size="15" /></button>
+        </div>
+
+        <section v-if="filteredAccounts.length" class="account-list">
+          <article v-for="account in filteredAccounts" :key="account.id" class="account-row" :class="{ matched: matchScore(account, page) > 0 }">
+            <div class="account-main">
+              <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
+              <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
+              <span class="code-block"><b>{{ codes[account.id] }}</b><i :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i></span>
+            </div>
+            <div class="account-actions">
+              <button :title="tr('account.copyCode')" @click="copyCode(account)"><Clipboard :size="15" />{{ tr('account.copy') }}</button>
+              <button class="fill-action" :title="tr('account.fillCurrentPage')" @click="autofill(account)"><Zap :size="15" />{{ tr('account.autofill') }}</button>
+              <button :title="tr('account.associateCurrentDomain')" :aria-label="tr('account.associateCurrentDomain')" @click="associateCurrentDomain(account)"><Link :size="15" /></button>
+              <button :title="tr('account.edit')" :aria-label="tr('account.edit')" @click="editAccount(account)"><Pencil :size="15" /></button>
+            </div>
+          </article>
+        </section>
+
+        <section v-else class="empty-state">
+          <div class="empty-visual"><ScanLine :size="34" /></div>
+          <h2>{{ tr(activeAccounts.length ? 'list.noMatchTitle' : 'list.emptyTitle') }}</h2>
+          <p>{{ tr(activeAccounts.length ? 'list.noMatchDescription' : 'list.emptyDescription') }}</p>
+          <button v-if="!activeAccounts.length" class="primary" @click="openAdd"><Plus :size="17" />{{ tr('nav.addAccount') }}</button>
+        </section>
+      </template>
+    </template>
+
+    <Transition name="toast">
+      <div v-if="message" class="toast" :class="messageKind"><Check v-if="messageKind === 'ok'" :size="16" /><X v-else :size="16" />{{ message }}</div>
+    </Transition>
+
+    <div v-if="modal !== 'none'" class="modal-backdrop" @click.self="closeModal">
+      <section v-if="modal === 'camera'" class="modal-panel camera-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('import.cameraTitle') }}</h2><p>{{ tr('import.cameraDescription') }}</p></div><button class="icon-button" :aria-label="tr('common.back')" @click="stopCamera"><ChevronLeft :size="18" /></button></header>
+        <div class="camera-frame"><video ref="videoElement" autoplay muted playsinline></video><span></span></div>
+      </section>
+
+      <section v-else-if="modal === 'export' && exportAccount" class="modal-panel export-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('export.title') }}</h2><p>{{ exportAccount.issuer }} · {{ exportAccount.account }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning"><ShieldCheck :size="17" /><span>{{ tr('export.warning') }}</span></div>
+        <img :src="exportImage" :alt="tr('export.qrAlt')" class="export-qr" />
+        <div class="modal-actions"><button class="primary" @click="closeModal">{{ tr('common.done') }}</button></div>
+      </section>
+
+      <section v-else-if="modal === 'delete' && deletingAccount" class="modal-panel delete-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr(deletingAccount.deletedAt ? 'delete.permanentTitle' : 'delete.title') }}</h2><p>{{ deletingAccount.issuer }} · {{ deletingAccount.account }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="warning"><Trash2 :size="17" /><span>{{ tr(deletingAccount.deletedAt ? 'delete.permanentDescription' : 'delete.description') }}</span></div>
+        <div class="modal-actions delete-actions">
+          <button class="secondary" @click="closeModal">{{ tr('common.cancel') }}</button>
+          <button class="danger-button" @click="permanentlyDelete(deletingAccount)"><Trash2 :size="15" />{{ tr('trash.deletePermanently') }}</button>
+          <button v-if="!deletingAccount.deletedAt" class="primary" @click="moveToTrash(deletingAccount)"><Trash2 :size="15" />{{ tr('delete.moveToTrash') }}</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</template>
