@@ -1,4 +1,4 @@
-import type { OtpAccount } from './types';
+import type { VaultAccount } from './types';
 
 export interface PageContext {
   hostname: string;
@@ -60,7 +60,17 @@ export function pageKeywords(page: PageContext | null): string[] {
   )];
 }
 
-export function matchScore(account: OtpAccount, page: PageContext | null): number {
+function searchableAccountText(account: VaultAccount): string {
+  return [
+    account.issuer,
+    account.account,
+    account.notes,
+    ...account.keywords,
+    ...(account.customFields ?? []).flatMap((field) => [field.name, field.value]),
+  ].join(' ').toLowerCase();
+}
+
+export function matchScore(account: VaultAccount, page: PageContext | null): number {
   if (!page) return 0;
   const rules = account.keywords.map((keyword) => keywordTerms([keyword])).filter((terms) => terms.length > 0);
   if (rules.length > 0) {
@@ -69,14 +79,14 @@ export function matchScore(account: OtpAccount, page: PageContext | null): numbe
     );
     return matched ? 100 : 0;
   }
-  const searchable = [account.issuer, account.account, account.notes, ...account.keywords].join(' ').toLowerCase();
+  const searchable = searchableAccountText(account);
   const termScore = pageKeywords(page).filter((keyword) => searchable.includes(keyword)).length * 20;
   return termScore;
 }
 
-export function matchesSearch(account: OtpAccount, query: string): boolean {
+export function matchesSearch(account: VaultAccount, query: string): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return true;
-  const searchable = [account.issuer, account.account, account.notes, ...account.keywords].join(' ').toLowerCase();
+  const searchable = searchableAccountText(account);
   return terms.every((term) => searchable.includes(term));
 }

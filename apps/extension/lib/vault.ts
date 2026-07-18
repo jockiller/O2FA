@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { normalizeStoredAccounts } from './account';
-import type { OtpAccount } from './types';
+import type { VaultAccount } from './types';
 import { normalizeBackupProfiles, type BackupProfiles, type BackupProvider, type BackupProviderConfig } from './backup';
 import { loadSettings, saveSettings, type LockMode } from './settings';
 import {
@@ -98,7 +98,7 @@ async function vaultRecord(): Promise<VaultRecord | null> {
   return value as VaultRecord;
 }
 
-async function decrypt(record: VaultRecord, key: CryptoKey): Promise<OtpAccount[]> {
+async function decrypt(record: VaultRecord, key: CryptoKey): Promise<VaultAccount[]> {
   try {
     const plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: fromBase64(record.iv) },
@@ -111,7 +111,7 @@ async function decrypt(record: VaultRecord, key: CryptoKey): Promise<OtpAccount[
   }
 }
 
-async function encrypt(accounts: OtpAccount[], key: CryptoKey, record: VaultRecord): Promise<VaultRecord> {
+async function encrypt(accounts: VaultAccount[], key: CryptoKey, record: VaultRecord): Promise<VaultRecord> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const payload = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -169,7 +169,7 @@ export async function createVault(password: string, lockMode?: LockMode): Promis
   await rememberKey(key, lockMode);
 }
 
-export async function unlockVault(password: string, lockMode?: LockMode): Promise<OtpAccount[]> {
+export async function unlockVault(password: string, lockMode?: LockMode): Promise<VaultAccount[]> {
   const record = await vaultRecord();
   if (!record) throw new Error('尚未创建本地仓库');
   const key = await deriveKey(password, fromBase64(record.salt), record.iterations);
@@ -179,13 +179,13 @@ export async function unlockVault(password: string, lockMode?: LockMode): Promis
   return accounts;
 }
 
-export async function loadAccounts(): Promise<OtpAccount[]> {
+export async function loadAccounts(): Promise<VaultAccount[]> {
   const [record, key] = await Promise.all([vaultRecord(), sessionKey()]);
   if (!record || !key) throw new Error('本地仓库已锁定');
   return decrypt(record, key);
 }
 
-export async function saveAccounts(accounts: OtpAccount[]): Promise<void> {
+export async function saveAccounts(accounts: VaultAccount[]): Promise<void> {
   const [record, key] = await Promise.all([vaultRecord(), sessionKey()]);
   if (!record || !key) throw new Error('本地仓库已锁定');
   await browser.storage.local.set({ [VAULT_KEY]: await encrypt(accounts, key, record) });
@@ -259,7 +259,7 @@ export async function importVaultBackup(
   value: unknown,
   password: string,
   backupProfile?: BackupProviderConfig,
-): Promise<OtpAccount[]> {
+): Promise<VaultAccount[]> {
   const envelope = validateVaultBackup(value);
   const key = await deriveKey(password, fromBase64(envelope.vault.salt), envelope.vault.iterations);
   const accounts = await decrypt(envelope.vault, key);

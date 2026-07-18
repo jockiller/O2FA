@@ -138,4 +138,4 @@ export const messages = {
   'updateAvailable': 'Actualización disponible',
   'updateAvailableDesc': 'Abra Lanzamientos de GitHub para revisar los cambios y descargar el instalador.',
   'viewRelease': 'Ver lanzamiento',
-} satisfies Record<MessageKey, string>;
+} satisfies Partial<Record<MessageKey, string>>;

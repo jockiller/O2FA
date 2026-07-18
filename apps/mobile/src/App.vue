@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
-  AlertTriangle, ArrowLeft, Camera, Check, Clipboard, Cloud, Download, ExternalLink, FileImage, Fingerprint,
+  AlertTriangle, ArrowLeft, Camera, Check, Clipboard, Cloud, Dices, Download, ExternalLink, Eye, EyeOff, FileImage, Fingerprint,
   Github, Info, Languages, Lock, Pencil, Plus, QrCode, RefreshCw, Search, Settings, ShieldCheck,
   Star, Trash2, Undo2, Upload, X,
 } from 'lucide-vue-next';
@@ -10,7 +10,7 @@ import { getVersion, onBackButtonPress } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { normalizeBase32 } from '../../extension/lib/base32';
-import { isHotp } from '../../extension/lib/account';
+import { isHotp, isOtpAccount } from '../../extension/lib/account';
 import { LANGUAGE_OPTIONS } from '../../extension/lib/locales';
 import { backupVersionFileName, type RemoteBackupFile, type WebDavBackupConfig } from '../../extension/lib/backup';
 import { buildPlaintextExport, plaintextExportFilename } from '../../extension/lib/export';
@@ -18,8 +18,9 @@ import { createGoogleMigrationUri } from '../../extension/lib/migration';
 import { parseOtpImport } from '../../extension/lib/otpauth';
 import { advanceHotp, generateOtp, secondsRemaining } from '../../extension/lib/otp';
 import { createQrDataUrl, decodeQrImage } from '../../extension/lib/qr';
+import { DEFAULT_PASSWORD_OPTIONS, generatePassword } from '../../extension/lib/password-generator';
 import { trashDaysRemaining, withoutExpiredTrash } from '../../extension/lib/trash';
-import type { OtpAccount, OtpType, ParsedOtpAccount } from '../../extension/lib/types';
+import type { AccountCustomField, AccountType, OtpAccount, ParsedOtpAccount, VaultAccount } from '../../extension/lib/types';
 import {
   deleteWebDavBackupFile, downloadWebDavBackupFile, listWebDavBackupFiles, setWebDavFetch, uploadWebDavBackupFile,
 } from '../../extension/lib/webdav';
@@ -89,7 +90,7 @@ const view = ref<View>('list');
 const navigationDirection = ref<NavigationDirection>('forward');
 const appVersion = ref('');
 const settings = ref<MobileSettings>({ ...DEFAULT_SETTINGS });
-const accounts = ref<OtpAccount[]>([]);
+const accounts = ref<VaultAccount[]>([]);
 const codes = ref<Record<string, string>>({});
 const tick = ref(Date.now());
 const search = ref('');
@@ -102,7 +103,7 @@ const biometricBusy = ref(false);
 const biometricReady = ref(false);
 const biometricPasswordInput = ref('');
 const showBiometricPassword = ref(false);
-const deleting = ref<OtpAccount>();
+const deleting = ref<VaultAccount>();
 const toast = ref('');
 const toastError = ref(false);
 const imageInput = ref<HTMLInputElement>();
@@ -119,6 +120,8 @@ const automaticBackupPrompt = ref(false);
 const showPlaintextWarning = ref(false);
 const showAbout = ref(false);
 const exportQr = ref('');
+const passwordVisible = ref(false);
+const passwordGeneratorOpen = ref(false);
 let timer: ReturnType<typeof setInterval> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let autoBackupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,14 +133,17 @@ let unlistenCloseRequested: (() => void) | undefined;
 const hotpInFlight = new Set<string>();
 
 const form = reactive({
-  type: 'totp' as OtpType,
+  type: 'totp' as AccountType,
   issuer: '', account: '', secret: '', algorithm: 'SHA1' as OtpAccount['algorithm'],
   digits: 6 as OtpAccount['digits'], period: 30, counter: 0, notes: '',
+  password: '', customFields: [] as AccountCustomField[],
 });
+const passwordOptions = reactive({ ...DEFAULT_PASSWORD_OPTIONS });
 
 const locale = computed(() => resolveLocale(settings.value.language));
 const tr = (key: MessageKey, params?: Record<string, string | number>) => translate(locale.value, key, params);
 const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
+const otpAccounts = computed(() => activeAccounts.value.filter(isOtpAccount));
 const trashedAccounts = computed(() => accounts.value.filter((account) => account.deletedAt));
 const webdavConfig = computed<WebDavBackupConfig>(() => ({
   provider: 'webdav',
@@ -151,8 +157,13 @@ const webdavConfig = computed<WebDavBackupConfig>(() => ({
 const filteredAccounts = computed(() => {
   const query = search.value.trim().toLowerCase();
   if (!query) return activeAccounts.value;
-  return activeAccounts.value.filter((item) => `${item.issuer} ${item.account} ${item.notes}`.toLowerCase().includes(query));
+  return activeAccounts.value.filter((item) => [
+    item.issuer, item.account, item.notes, ...(item.customFields ?? []).flatMap((field) => [field.name, field.value]),
+  ].join(' ').toLowerCase().includes(query));
 });
+const passwordCharacterTypesSelected = computed(() => (
+  passwordOptions.uppercase || passwordOptions.lowercase || passwordOptions.numbers || passwordOptions.special
+));
 
 function notify(message: string, error = false) {
   toast.value = message;
@@ -174,11 +185,11 @@ async function openLatestRelease() {
 async function refreshCodes() {
   const now = Date.now();
   tick.value = now;
-  const values = await Promise.all(activeAccounts.value.map(async (account) => [account.id, await generateOtp(account, now)] as const));
+  const values = await Promise.all(otpAccounts.value.map(async (account) => [account.id, await generateOtp(account, now)] as const));
   codes.value = Object.fromEntries(values);
 }
 
-async function setLoadedAccounts(value: OtpAccount[]) {
+async function setLoadedAccounts(value: VaultAccount[]) {
   const retained = withoutExpiredTrash(value);
   accounts.value = retained;
   if (retained.length !== value.length) {
@@ -279,6 +290,8 @@ function importedAccount(value: ParsedOtpAccount): OtpAccount {
     id: crypto.randomUUID(),
     notes: '',
     keywords: [],
+    password: '',
+    customFields: [],
     createdAt: Date.now(),
   };
 }
@@ -407,15 +420,38 @@ async function lock() {
   history.replaceState(null, '');
 }
 
-function resetForm(account?: OtpAccount) {
+function resetForm(account?: VaultAccount) {
   editingId.value = account?.id;
   importWarnings.value = [];
   Object.assign(form, account ? {
-    issuer: account.issuer, account: account.account, secret: account.secret,
-    type: account.type, algorithm: account.algorithm, digits: account.digits,
-    period: isHotp(account) ? 30 : account.period, counter: isHotp(account) ? account.counter : 0, notes: account.notes,
-  } : { type: 'totp', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0, notes: '' });
+    issuer: account.issuer, account: account.account, secret: isOtpAccount(account) ? account.secret : '',
+    type: account.type, algorithm: isOtpAccount(account) ? account.algorithm : 'SHA1', digits: isOtpAccount(account) ? account.digits : 6,
+    period: account.type === 'totp' ? account.period : 30, counter: isHotp(account) ? account.counter : 0, notes: account.notes,
+    password: account.password ?? '', customFields: (account.customFields ?? []).map((field) => ({ ...field })),
+  } : { type: 'totp', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0, notes: '', password: '', customFields: [] });
+  passwordVisible.value = false;
+  passwordGeneratorOpen.value = false;
   view.value = 'account';
+}
+
+function addCustomField() {
+  form.customFields.push({ name: '', value: '' });
+}
+
+function removeCustomField(index: number) {
+  form.customFields.splice(index, 1);
+}
+
+function createAccountPassword() {
+  if (!passwordCharacterTypesSelected.value) return;
+  form.password = generatePassword(passwordOptions);
+  passwordVisible.value = true;
+}
+
+async function copyAccountPassword() {
+  if (!form.password) return;
+  await writeText(form.password);
+  notify(tr('passwordCopied'));
 }
 
 async function persistAccounts(message: MessageKey) {
@@ -426,26 +462,36 @@ async function persistAccounts(message: MessageKey) {
 }
 
 async function saveAccount() {
-  const secret = normalizeBase32(form.secret);
-  if (!form.issuer.trim() || !form.account.trim() || !secret) return notify(tr('required'), true);
+  const secret = form.type === 'login' ? '' : normalizeBase32(form.secret);
+  if (!form.issuer.trim() || !form.account.trim() || (form.type !== 'login' && !secret)) return notify(tr('required'), true);
   const counter = Number(form.counter);
   if (form.type === 'hotp' && (!Number.isSafeInteger(counter) || counter < 0)) return notify(tr('invalidCounter'), true);
   const existing = editingId.value ? accounts.value.find((item) => item.id === editingId.value) : undefined;
   const common = {
-    id: existing?.id ?? crypto.randomUUID(), issuer: form.issuer.trim(), account: form.account.trim(), secret,
-    algorithm: form.algorithm, digits: form.digits,
+    id: existing?.id ?? crypto.randomUUID(), issuer: form.issuer.trim(), account: form.account.trim(),
     notes: form.notes.trim(), keywords: existing?.keywords ?? [], createdAt: existing?.createdAt ?? Date.now(),
+    password: form.password,
+    customFields: form.customFields
+      .map((field) => ({ name: field.name.trim(), value: field.value }))
+      .filter((field) => field.name || field.value),
     ...(existing?.deletedAt ? { deletedAt: existing.deletedAt } : {}),
   };
-  const next: OtpAccount = form.type === 'hotp'
-    ? { ...common, type: 'hotp', counter }
-    : { ...common, type: 'totp', period: Math.max(5, Math.min(300, Number(form.period) || 30)) };
+  const next: VaultAccount = form.type === 'login'
+    ? { ...common, type: 'login', password: form.password }
+    : form.type === 'hotp'
+      ? { ...common, secret, algorithm: form.algorithm, digits: form.digits, type: 'hotp', counter }
+      : { ...common, secret, algorithm: form.algorithm, digits: form.digits, type: 'totp', period: Math.max(5, Math.min(300, Number(form.period) || 30)) };
   accounts.value = existing ? accounts.value.map((item) => item.id === existing.id ? next : item) : [...accounts.value, next];
   await persistAccounts('accountSaved');
   view.value = 'list';
 }
 
-async function copyCode(account: OtpAccount) {
+async function copyCode(account: VaultAccount) {
+  if (!isOtpAccount(account)) {
+    await writeText(account.password);
+    notify(tr('passwordCopied'));
+    return;
+  }
   if (isHotp(account) && hotpInFlight.has(account.id)) return;
   const code = codes.value[account.id];
   if (!code) return;
@@ -473,12 +519,12 @@ async function moveToTrash() {
   view.value = 'list';
 }
 
-async function restoreAccount(account: OtpAccount) {
+async function restoreAccount(account: VaultAccount) {
   accounts.value = accounts.value.map((item) => item.id === account.id ? { ...item, deletedAt: undefined } : item);
   await persistAccounts('restored');
 }
 
-async function permanentlyDelete(account: OtpAccount) {
+async function permanentlyDelete(account: VaultAccount) {
   accounts.value = accounts.value.filter((item) => item.id !== account.id);
   await persistAccounts('deleted');
 }
@@ -783,9 +829,9 @@ async function exportPlaintext() {
 }
 
 async function showUniversalQr() {
-  if (!activeAccounts.value.length) return notify(tr('nothingToExport'), true);
+  if (!otpAccounts.value.length) return notify(tr('nothingToExport'), true);
   try {
-    exportQr.value = await createQrDataUrl(createGoogleMigrationUri(activeAccounts.value), 520);
+    exportQr.value = await createQrDataUrl(createGoogleMigrationUri(otpAccounts.value), 520);
   } catch {
     notify(tr('exportFailed'), true);
   }
@@ -864,10 +910,10 @@ onBeforeUnmount(() => {
                 <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
                 <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
               </button>
-              <button class="code-block" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${secondsRemaining(account.period, tick) / account.period * 100}%` }" /><small v-else class="hotp-counter">#{{ account.counter }}</small></button>
+              <button class="code-block" type="button" :aria-label="tr(isOtpAccount(account) ? 'copy' : 'copyPassword')" @click="copyCode(account)"><b v-if="isOtpAccount(account)">{{ codes[account.id] ?? '------' }}</b><b v-else class="password-mask">••••••••</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${secondsRemaining(account.period, tick) / account.period * 100}%` }" /><small v-else-if="account.type === 'hotp'" class="hotp-counter">#{{ account.counter }}</small><small v-else class="login-kind">{{ tr('passwordOnly') }}</small></button>
             </div>
             <div class="account-actions">
-              <button @click="copyCode(account)"><Clipboard :size="15" />{{ tr('copy') }}</button>
+              <button @click="copyCode(account)"><Clipboard :size="15" />{{ tr(isOtpAccount(account) ? 'copy' : 'copyPasswordShort') }}</button>
               <button @click="resetForm(account)"><Pencil :size="15" />{{ tr('edit') }}</button>
             </div>
           </article>
@@ -891,12 +937,41 @@ onBeforeUnmount(() => {
           <p v-if="importWarnings.length" class="import-warning full">{{ importWarnings.join(' · ') }}</p>
           <label class="full">{{ tr('service') }}<input v-model="form.issuer" /></label>
           <label class="full">{{ tr('account') }}<input v-model="form.account" /></label>
-          <label class="full">{{ tr('secret') }}<input v-model="form.secret" spellcheck="false" autocapitalize="characters" /></label>
-          <label>{{ tr('type') }}<select v-model="form.type"><option value="totp">TOTP</option><option value="hotp">HOTP</option></select></label>
-          <label>{{ tr('algorithm') }}<select v-model="form.algorithm"><option>SHA1</option><option>SHA256</option><option>SHA512</option></select></label>
-          <label>{{ tr('digits') }}<select v-model.number="form.digits"><option :value="6">6</option><option :value="8">8</option></select></label>
+          <label class="full">{{ tr('accountType') }}<select v-model="form.type"><option value="login">{{ tr('passwordOnly') }}</option><option value="totp">TOTP</option><option value="hotp">HOTP</option></select></label>
+          <label v-if="form.type !== 'login'" class="full">{{ tr('secret') }}<input v-model="form.secret" spellcheck="false" autocapitalize="characters" /></label>
+          <label v-if="form.type !== 'login'">{{ tr('algorithm') }}<select v-model="form.algorithm"><option>SHA1</option><option>SHA256</option><option>SHA512</option></select></label>
+          <label v-if="form.type !== 'login'">{{ tr('digits') }}<select v-model.number="form.digits"><option :value="6">6</option><option :value="8">8</option></select></label>
           <label v-if="form.type === 'totp'">{{ tr('period') }}<input v-model.number="form.period" type="number" min="5" max="300" /></label>
-          <label v-else>{{ tr('counter') }}<input v-model.number="form.counter" type="number" min="0" max="9007199254740991" /></label>
+          <label v-else-if="form.type === 'hotp'">{{ tr('counter') }}<input v-model.number="form.counter" type="number" min="0" max="9007199254740991" /></label>
+          <div class="full account-password-section">
+            <label>{{ tr('accountPassword') }}
+              <span class="input-with-actions">
+                <input v-model="form.password" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="tr('optional')" />
+                <button type="button" class="inline-icon-button" :aria-label="tr(passwordVisible ? 'hidePassword' : 'showPassword')" @click="passwordVisible = !passwordVisible"><EyeOff v-if="passwordVisible" :size="18" /><Eye v-else :size="18" /></button>
+                <button type="button" class="inline-icon-button" :disabled="!form.password" :aria-label="tr('copyPassword')" @click="copyAccountPassword"><Clipboard :size="18" /></button>
+                <button type="button" class="inline-icon-button" :aria-label="tr('generatePassword')" @click="passwordGeneratorOpen = !passwordGeneratorOpen"><Dices :size="19" /></button>
+              </span>
+            </label>
+            <div v-if="passwordGeneratorOpen" class="password-generator">
+              <label class="password-length">{{ tr('passwordLength') }}<input v-model.number="passwordOptions.length" type="number" min="8" max="128" /></label>
+              <div class="password-options">
+                <label><input v-model="passwordOptions.uppercase" type="checkbox" />{{ tr('uppercase') }}</label>
+                <label><input v-model="passwordOptions.lowercase" type="checkbox" />{{ tr('lowercase') }}</label>
+                <label><input v-model="passwordOptions.numbers" type="checkbox" />{{ tr('numbers') }}</label>
+                <label><input v-model="passwordOptions.special" type="checkbox" />{{ tr('special') }}</label>
+                <label class="full"><input v-model="passwordOptions.avoidAmbiguous" type="checkbox" />{{ tr('avoidAmbiguous') }}</label>
+              </div>
+              <button type="button" class="secondary" :disabled="!passwordCharacterTypesSelected" @click="createAccountPassword"><Dices :size="17" />{{ tr('generate') }}</button>
+            </div>
+          </div>
+          <div class="full custom-fields-section">
+            <div class="field-section-heading"><span><strong>{{ tr('customFields') }}</strong><small>{{ tr('customFieldsHelp') }}</small></span><button type="button" class="secondary compact-button" @click="addCustomField"><Plus :size="16" />{{ tr('addField') }}</button></div>
+            <div v-for="(field, index) in form.customFields" :key="index" class="custom-field-row">
+              <input v-model="field.name" :aria-label="tr('fieldName')" :placeholder="tr('fieldName')" />
+              <input v-model="field.value" :aria-label="tr('fieldValue')" :placeholder="tr('fieldValue')" />
+              <button type="button" class="icon-button danger-icon" :aria-label="tr('removeField')" @click="removeCustomField(index)"><Trash2 :size="17" /></button>
+            </div>
+          </div>
           <label class="full">{{ tr('notes') }}<textarea v-model="form.notes" rows="3"></textarea></label>
           <div class="form-actions full">
             <button v-if="editingId" type="button" class="danger" @click="deleting = accounts.find(item => item.id === editingId)"><Trash2 :size="17" />{{ tr('delete') }}</button>
@@ -952,7 +1027,7 @@ onBeforeUnmount(() => {
             <div class="section-heading"><Download :size="21" /><div><strong>{{ tr('export') }}</strong><small>{{ tr('exportDesc') }}</small></div></div>
             <div class="command-grid">
               <button type="button" class="secondary" @click="showPlaintextWarning = true"><Download :size="17" />{{ tr('exportFile') }}</button>
-              <button type="button" class="secondary" @click="showUniversalQr"><QrCode :size="17" />{{ tr('universalQr') }}</button>
+              <button type="button" class="secondary" :disabled="!otpAccounts.length" @click="showUniversalQr"><QrCode :size="17" />{{ tr('universalQr') }}</button>
             </div>
           </section>
           <section class="settings-section">

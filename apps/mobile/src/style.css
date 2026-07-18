@@ -72,6 +72,8 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .account-copy small { color: #758078; font-size: 11px; }
 .code-block { flex: 0 0 101px; width: 101px; min-height: 52px; display: grid; align-content: center; gap: 7px; padding: 0 3px; border: 0; color: inherit; text-align: left; background: transparent; }
 .code-block b { font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.code-block .password-mask { font-size: 17px; letter-spacing: 2px; }
+.code-block .login-kind { color: #77837b; font-size: 10px; }
 .code-block i { position: relative; height: 3px; overflow: hidden; border-radius: 2px; background: #e3e8e4; }
 .code-block i::after { content: ''; position: absolute; inset: 0; width: var(--progress); background: #2b8054; transition: width 1s linear; }
 .code-block .hotp-counter { color: #77837b; font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -87,6 +89,26 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
 .form-grid .full { grid-column: 1 / -1; }
 .form-grid textarea { min-height: 88px; resize: vertical; }
+.account-password-section, .custom-fields-section { display: grid; gap: 11px; }
+.input-with-actions { display: grid; grid-template-columns: minmax(0, 1fr) 42px 42px 42px; align-items: center; border: 1px solid #ccd4ce; border-radius: 7px; background: #fff; }
+.input-with-actions:focus-within { border-color: #317652; box-shadow: 0 0 0 3px rgba(49,118,82,.12); }
+.input-with-actions input { min-width: 0; border: 0; box-shadow: none; }
+.input-with-actions input:focus { box-shadow: none; }
+.inline-icon-button { width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: #59675e; background: transparent; }
+.inline-icon-button:active { background: #eef2ef; }
+.password-generator { display: grid; gap: 12px; padding: 12px; border: 1px solid #dce3de; border-radius: 7px; background: #f4f7f5; }
+.password-generator .password-length { grid-template-columns: 1fr 92px; align-items: center; }
+.password-generator .password-length input { min-height: 40px; }
+.password-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.password-options label { min-height: 25px; display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.password-options input { flex: none; width: 18px; min-height: 18px; height: 18px; margin: 0; padding: 0; accent-color: #246944; }
+.field-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.field-section-heading > span { display: grid; gap: 4px; }
+.field-section-heading strong { color: #47544c; font-size: 13px; }
+.field-section-heading small { color: #7c8980; font-size: 11px; font-weight: 400; }
+.compact-button { min-height: 38px; padding: 0 11px; font-size: 12px; }
+.custom-field-row { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) 40px; align-items: center; gap: 8px; }
+.custom-field-row input { min-width: 0; }
 .import-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; padding-bottom: 3px; }
 .import-warning { margin: 0; color: #8a5b24; font-size: 11px; line-height: 1.45; }
 .form-actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; padding-top: 5px; }

@@ -63,6 +63,8 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .account-copy small { color: #758078; font-size: 11px; }
 .code-block { flex: 0 0 88px; width: 88px; min-height: 48px; display: grid; align-content: center; gap: 5px; padding: 0 4px; border: 0; color: inherit; text-align: left; background: transparent; }
 .code-block b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.code-block .password-mask { font-size: 14px; letter-spacing: 2px; }
+.code-block .login-kind { color: #77837b; font-size: 9px; }
 .code-block i { position: relative; height: 3px; overflow: hidden; border-radius: 2px; background: #e3e8e4; }
 .code-block i::after { content: ''; position: absolute; inset: 0; width: var(--progress); background: #2b8054; transition: width 1s linear; }
 .code-block .hotp-counter { color: #77837b; font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -117,6 +119,27 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .form-grid .full { grid-column: 1 / -1; }
 .form-grid textarea { min-height: 72px; resize: vertical; }
 .form-grid label small { color: #879189; font-weight: 400; }
+.account-password-section, .custom-fields-section { display: grid; gap: 9px; }
+.input-with-actions { display: grid; grid-template-columns: minmax(0, 1fr) 34px 34px 34px; align-items: center; border: 1px solid #cbd3cd; border-radius: 6px; background: #fff; }
+.input-with-actions:focus-within { border-color: #317652; box-shadow: 0 0 0 3px rgba(49,118,82,.12); }
+.input-with-actions input { min-width: 0; border: 0; box-shadow: none; }
+.input-with-actions input:focus { box-shadow: none; }
+.inline-icon-button { width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; color: #5d6961; background: transparent; }
+.inline-icon-button:hover { background: #eef2ef; }
+.password-generator { display: grid; grid-template-columns: 95px minmax(0, 1fr) auto; align-items: end; gap: 9px; padding: 10px; border: 1px solid #dce3de; border-radius: 6px; background: #f7f9f7; }
+.password-length input { min-height: 34px; }
+.password-options { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 9px; }
+.password-options label { min-height: 20px; display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 500; }
+.password-options input { flex: none; width: 14px; min-height: 14px; height: 14px; margin: 0; padding: 0; accent-color: #246944; }
+.password-generator > button { min-height: 34px; padding: 0 9px; }
+.field-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.field-section-heading > span { display: grid; gap: 3px; }
+.field-section-heading strong { color: #47544c; font-size: 11px; }
+.field-section-heading small { color: #879189; font-size: 9px; font-weight: 400; }
+.compact-button { min-height: 32px; padding: 0 9px; font-size: 10px; }
+.custom-field-row { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) 34px; align-items: center; gap: 7px; }
+.custom-field-row input { min-width: 0; }
+.custom-field-row .icon-button { width: 34px; height: 34px; }
 .modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .camera-panel { padding-bottom: 24px; }
 .camera-frame { position: relative; overflow: hidden; width: 100%; aspect-ratio: 4 / 3; border-radius: 7px; background: #101713; }

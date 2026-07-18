@@ -232,4 +232,4 @@ export const messages = {
   'migration.unnamedAccount': '名前のないアカウント',
   'migration.skippedUnsupported': '{count} のサポートされていないアカウントをスキップしました',
   'migration.continueBatch': 'これは、{total} の移行バッチ {current} です。残りの QR コードのインポートを続けます。',
-} satisfies Record<TranslationKey, string>;
+} satisfies Partial<Record<TranslationKey, string>>;

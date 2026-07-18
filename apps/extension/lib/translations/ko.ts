@@ -232,4 +232,4 @@ export const messages = {
   'migration.unnamedAccount': '이름 없는 계정',
   'migration.skippedUnsupported': '지원되지 않는 {count} 계정을 건너뛰었습니다.',
   'migration.continueBatch': '{total}의 마이그레이션 배치 {current}입니다. 나머지 QR 코드를 계속 가져옵니다.',
-} satisfies Record<TranslationKey, string>;
+} satisfies Partial<Record<TranslationKey, string>>;

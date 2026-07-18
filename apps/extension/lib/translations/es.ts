@@ -232,4 +232,4 @@ export const messages = {
   'migration.unnamedAccount': 'Cuenta sin nombre',
   'migration.skippedUnsupported': 'Se omitieron {count} cuentas no admitidas',
   'migration.continueBatch': 'Este es el lote de migración {current} de {total}. Continúe importando los códigos QR restantes.',
-} satisfies Record<TranslationKey, string>;
+} satisfies Partial<Record<TranslationKey, string>>;

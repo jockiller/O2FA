@@ -58,3 +58,35 @@ export function fillOtpInPage(code: string): FillResult {
   candidates[0]!.input.focus();
   return { ok: true, reason: 'filled' };
 }
+
+// This function is serialized into the active page by chrome.scripting.
+export function fillLoginInPage(username: string, password: string): FillResult {
+  const visible = (element: HTMLElement) => {
+    const style = window.getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
+  };
+  const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input')).filter(
+    (input) => !input.disabled && !input.readOnly && visible(input),
+  );
+  const setValue = (input: HTMLInputElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  const passwordInput = inputs.find((input) => input.type === 'password' || input.autocomplete === 'current-password');
+  if (!passwordInput) return { ok: false, reason: 'notFound' };
+  const usernameInput = inputs.find((input) =>
+    input !== passwordInput && (
+      input.autocomplete === 'username' || input.type === 'email' || /user|email|login|account|账号|邮箱/i.test(
+        `${input.name} ${input.id} ${input.placeholder} ${input.getAttribute('aria-label') ?? ''}`,
+      )
+    ),
+  );
+  if (username && usernameInput) setValue(usernameInput, username);
+  setValue(passwordInput, password);
+  passwordInput.focus();
+  return { ok: true, reason: 'filled' };
+}

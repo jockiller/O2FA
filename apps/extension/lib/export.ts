@@ -1,21 +1,21 @@
 import { toOtpAuthUri } from './otpauth';
-import { isHotp } from './account';
-import type { OtpAccount } from './types';
+import { isHotp, isOtpAccount } from './account';
+import type { AccountCustomField, OtpAccount, VaultAccount } from './types';
 
 interface PlaintextExportAccountBase {
   issuer: string;
   account: string;
-  secret: string;
-  algorithm: OtpAccount['algorithm'];
-  digits: OtpAccount['digits'];
+  password: string;
+  customFields: AccountCustomField[];
   notes: string;
   keywords: string[];
-  otpauthUri: string;
+  otpauthUri?: string;
 }
 
 export type PlaintextExportAccount = PlaintextExportAccountBase & (
-  | { type: 'totp'; period: number }
-  | { type: 'hotp'; counter: number }
+  | { type: 'login' }
+  | { type: 'totp'; secret: string; algorithm: OtpAccount['algorithm']; digits: OtpAccount['digits']; period: number }
+  | { type: 'hotp'; secret: string; algorithm: OtpAccount['algorithm']; digits: OtpAccount['digits']; counter: number }
 );
 
 export interface PlaintextExport {
@@ -25,24 +25,26 @@ export interface PlaintextExport {
   accounts: PlaintextExportAccount[];
 }
 
-export function buildPlaintextExport(accounts: OtpAccount[], now = Date.now()): PlaintextExport {
+export function buildPlaintextExport(accounts: VaultAccount[], now = Date.now()): PlaintextExport {
   return {
     format: 'o2fa-plaintext-export',
     version: 1,
     exportedAt: new Date(now).toISOString(),
-    accounts: accounts.filter((account) => !account.deletedAt).map((account): PlaintextExportAccount => ({
-      issuer: account.issuer,
-      account: account.account,
-      secret: account.secret,
-      algorithm: account.algorithm,
-      digits: account.digits,
-      notes: account.notes,
-      keywords: [...account.keywords],
-      otpauthUri: toOtpAuthUri(account),
-      ...(isHotp(account)
-        ? { type: 'hotp' as const, counter: account.counter }
-        : { type: 'totp' as const, period: account.period }),
-    })),
+    accounts: accounts.filter((account) => !account.deletedAt).map((account): PlaintextExportAccount => {
+      const common = {
+        issuer: account.issuer,
+        account: account.account,
+        password: account.password ?? '',
+        customFields: (account.customFields ?? []).map((field) => ({ ...field })),
+        notes: account.notes,
+        keywords: [...account.keywords],
+      };
+      if (!isOtpAccount(account)) return { ...common, type: 'login' };
+      const otp = { secret: account.secret, algorithm: account.algorithm, digits: account.digits, otpauthUri: toOtpAuthUri(account) };
+      return isHotp(account)
+        ? { ...common, ...otp, type: 'hotp', counter: account.counter }
+        : { ...common, ...otp, type: 'totp', period: account.period };
+    }),
   };
 }
 

@@ -1,6 +1,6 @@
 import { load } from '@tauri-apps/plugin-store';
 import { normalizeStoredAccounts } from '../../../extension/lib/account';
-import type { OtpAccount } from '../../../extension/lib/types';
+import type { VaultAccount } from '../../../extension/lib/types';
 import {
   isVaultBackupEnvelope,
   type VaultBackupEnvelope,
@@ -47,13 +47,13 @@ async function deriveKey(password: string, salt: ArrayBuffer, iterations: number
   );
 }
 
-async function encrypt(accounts: OtpAccount[], key: CryptoKey, base: Omit<VaultRecord, 'iv' | 'payload'>): Promise<VaultRecord> {
+async function encrypt(accounts: VaultAccount[], key: CryptoKey, base: Omit<VaultRecord, 'iv' | 'payload'>): Promise<VaultRecord> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const payload = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(JSON.stringify(accounts)));
   return { ...base, iv: toBase64(iv), payload: toBase64(payload) };
 }
 
-async function decrypt(value: VaultRecord, key: CryptoKey): Promise<OtpAccount[]> {
+async function decrypt(value: VaultRecord, key: CryptoKey): Promise<VaultAccount[]> {
   try {
     const plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: fromBase64(value.iv) },
@@ -79,7 +79,7 @@ export async function createVault(password: string): Promise<void> {
   unlockedKey = key;
 }
 
-export async function unlockVault(password: string): Promise<OtpAccount[]> {
+export async function unlockVault(password: string): Promise<VaultAccount[]> {
   const value = await record();
   if (!value) throw new Error('not-configured');
   const key = await deriveKey(password, fromBase64(value.salt), value.iterations);
@@ -88,7 +88,7 @@ export async function unlockVault(password: string): Promise<OtpAccount[]> {
   return accounts;
 }
 
-export async function saveAccounts(accounts: OtpAccount[]): Promise<void> {
+export async function saveAccounts(accounts: VaultAccount[]): Promise<void> {
   const value = await record();
   if (!value || !unlockedKey) throw new Error('vault-locked');
   await (await store()).set(VAULT_KEY, await encrypt(accounts, unlockedKey, {
@@ -108,7 +108,7 @@ export async function setRememberedUnlock(enabled: boolean): Promise<void> {
   await vaultStore.set(REMEMBERED_KEY, toBase64(await crypto.subtle.exportKey('raw', unlockedKey)));
 }
 
-export async function restoreRememberedVault(): Promise<OtpAccount[] | null> {
+export async function restoreRememberedVault(): Promise<VaultAccount[] | null> {
   const vaultStore = await store();
   const [value, encoded] = await Promise.all([
     vaultStore.get<VaultRecord>(VAULT_KEY),
@@ -137,7 +137,7 @@ export async function exportEncryptedVault(now = Date.now()): Promise<string> {
   } satisfies VaultBackupEnvelope);
 }
 
-export async function importEncryptedVault(contents: string, password: string): Promise<OtpAccount[]> {
+export async function importEncryptedVault(contents: string, password: string): Promise<VaultAccount[]> {
   let backup: unknown;
   try {
     backup = JSON.parse(contents) as unknown;
