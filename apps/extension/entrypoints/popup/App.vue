@@ -36,7 +36,7 @@ import {
   Zap,
 } from 'lucide-vue-next';
 import { browser } from 'wxt/browser';
-import { fillLoginInPage, fillOtpInPage, type FillResult } from '../../lib/autofill';
+import { fillLoginInPage, fillOtpInPage, inspectAccountPage, type FillResult } from '../../lib/autofill';
 import { buildPlaintextExport, plaintextExportFilename } from '../../lib/export';
 import { resolveLocale, translate, type TranslationKey, type TranslationParams } from '../../lib/i18n';
 import { LANGUAGE_OPTIONS } from '../../lib/locales';
@@ -45,7 +45,17 @@ import { createGoogleMigrationUri } from '../../lib/migration';
 import { advanceHotp, generateOtp, secondsRemaining } from '../../lib/otp';
 import { parseOtpAuthUri, parseOtpImport, toOtpAuthUri, type ParsedOtpImport } from '../../lib/otpauth';
 import { createQrDataUrl, decodeQrImage } from '../../lib/qr';
-import { DEFAULT_PASSWORD_OPTIONS, generatePassword } from '../../lib/password-generator';
+import {
+  DEFAULT_PASSPHRASE_OPTIONS,
+  DEFAULT_PASSWORD_OPTIONS,
+  DEFAULT_USERNAME_OPTIONS,
+  generatePassphrase,
+  generatePassword,
+  generateUsername,
+  type PassphraseGeneratorOptions,
+  type PasswordGeneratorOptions,
+  type UsernameGeneratorOptions,
+} from '../../lib/password-generator';
 import { trashDaysRemaining, withoutExpiredTrash } from '../../lib/trash';
 import type { AccountCustomField, AccountType, OtpAccount, ParsedOtpAccount, VaultAccount } from '../../lib/types';
 import { matchScore, matchesSearch, pageKeywords, parsePageUrl, suggestedKeyword } from '../../lib/url-match';
@@ -71,7 +81,7 @@ import {
 
 type Phase = 'boot' | 'setup' | 'locked' | 'ready';
 type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
-type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete';
+type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete' | 'generator';
 type NavigationDirection = 'forward' | 'backward';
 const POPUP_STATE_KEY = 'o2fa.popupState';
 const standaloneImageImport = new URLSearchParams(window.location.search).get('mode') === 'image-import';
@@ -104,7 +114,10 @@ const pendingAccounts = ref<ParsedOtpAccount[]>([]);
 const pendingWarnings = ref<string[]>([]);
 const pendingKeyword = ref('');
 const passwordVisible = ref(false);
-const passwordGeneratorOpen = ref(false);
+const generatorMode = ref<'username' | 'password'>('password');
+const passwordGeneratorType = ref<'password' | 'passphrase'>('password');
+const generatedValue = ref('');
+const generatorError = ref('');
 const settingsBusy = ref('');
 const backupConnected = ref(false);
 const backupConfigLocked = ref(false);
@@ -149,7 +162,7 @@ const webDavForm = reactive<WebDavBackupConfig>({
 });
 
 const addForm = reactive({
-  type: 'totp' as AccountType,
+  type: 'login' as AccountType,
   issuer: '',
   account: '',
   secret: '',
@@ -162,7 +175,9 @@ const addForm = reactive({
   password: '',
   customFields: [] as AccountCustomField[],
 });
-const passwordOptions = reactive({ ...DEFAULT_PASSWORD_OPTIONS });
+const passwordOptions = reactive<PasswordGeneratorOptions>({ ...DEFAULT_PASSWORD_OPTIONS, length: 12 });
+const passphraseOptions = reactive<PassphraseGeneratorOptions>({ ...DEFAULT_PASSPHRASE_OPTIONS });
+const usernameOptions = reactive<UsernameGeneratorOptions>({ ...DEFAULT_USERNAME_OPTIONS });
 
 interface PopupSessionState {
   view: View;
@@ -191,7 +206,8 @@ const filteredAccounts = computed(() =>
     .sort((a, b) => matchScore(b, page.value) - matchScore(a, page.value) || a.issuer.localeCompare(b.issuer)),
 );
 const passwordCharacterTypesSelected = computed(() => (
-  passwordOptions.uppercase || passwordOptions.lowercase || passwordOptions.numbers || passwordOptions.special
+  passwordGeneratorType.value === 'passphrase'
+  || passwordOptions.uppercase || passwordOptions.lowercase || passwordOptions.numbers || passwordOptions.special
 ));
 
 function notify(text: string, kind: 'ok' | 'error' = 'ok') {
@@ -357,8 +373,8 @@ async function submitPassword() {
     }
     password.value = '';
     passwordConfirm.value = '';
-    await refreshCodes();
     phase.value = 'ready';
+    await refreshCodes();
     void checkRemoteBackupUpdate();
     if (standaloneImageImport) {
       resetAddForm();
@@ -386,17 +402,34 @@ async function lock() {
 
 function resetAddForm() {
   Object.assign(addForm, {
-    type: 'totp', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0,
+    type: 'login', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0,
     notes: '', keywords: suggestedKeyword(page.value), password: '', customFields: [],
   });
   passwordVisible.value = false;
-  passwordGeneratorOpen.value = false;
+}
+
+async function prefillAddFormFromPage() {
+  const tabId = activeTabId.value;
+  if (!tabId || !page.value) return;
+  try {
+    const injection = await browser.scripting.executeScript({
+      target: { tabId },
+      func: inspectAccountPage,
+    });
+    const details = injection[0]?.result as ReturnType<typeof inspectAccountPage> | undefined;
+    if (!details || view.value !== 'account' || editingId.value) return;
+    if (!addForm.issuer) addForm.issuer = details.service;
+    if (!addForm.account) addForm.account = details.username;
+  } catch {
+    // Restricted browser pages cannot be inspected; the blank form remains usable.
+  }
 }
 
 function openAdd() {
   resetAddForm();
   editingId.value = undefined;
   view.value = 'account';
+  void prefillAddFormFromPage();
 }
 
 function editAccount(account: VaultAccount) {
@@ -441,10 +474,45 @@ function removeCustomField(index: number) {
   addForm.customFields.splice(index, 1);
 }
 
-function createAccountPassword() {
-  if (!passwordCharacterTypesSelected.value) return;
-  addForm.password = generatePassword(passwordOptions);
-  passwordVisible.value = true;
+function regenerateCredential() {
+  generatorError.value = '';
+  try {
+    generatedValue.value = generatorMode.value === 'username'
+      ? generateUsername(usernameOptions)
+      : passwordGeneratorType.value === 'passphrase'
+        ? generatePassphrase(passphraseOptions)
+        : generatePassword(passwordOptions);
+  } catch {
+    generatedValue.value = '';
+    generatorError.value = tr('generator.invalidSettings');
+  }
+}
+
+function openCredentialGenerator(mode: 'username' | 'password') {
+  generatorMode.value = mode;
+  modal.value = 'generator';
+  regenerateCredential();
+}
+
+function selectGeneratorMode(mode: 'username' | 'password') {
+  generatorMode.value = mode;
+  regenerateCredential();
+}
+
+function applyGeneratedCredential() {
+  if (!generatedValue.value) return;
+  if (generatorMode.value === 'username') addForm.account = generatedValue.value;
+  else {
+    addForm.password = generatedValue.value;
+    passwordVisible.value = true;
+  }
+  void closeModal();
+}
+
+async function copyGeneratedCredential() {
+  if (!generatedValue.value) return;
+  await navigator.clipboard.writeText(generatedValue.value);
+  notify(tr(generatorMode.value === 'username' ? 'toast.usernameCopied' : 'toast.passwordCopied'));
 }
 
 async function copyAccountPassword() {
@@ -612,7 +680,13 @@ async function saveBulkAccounts() {
 }
 
 async function refreshCodes(now = Date.now()) {
-  const entries = await Promise.all(otpAccounts.value.map(async (account) => [account.id, await generateOtp(account, now)] as const));
+  const entries = await Promise.all(otpAccounts.value.map(async (account) => {
+    try {
+      return [account.id, await generateOtp(account, now)] as const;
+    } catch {
+      return [account.id, '------'] as const;
+    }
+  }));
   codes.value = Object.fromEntries(entries);
 }
 
@@ -625,8 +699,7 @@ async function advanceHotpCounter(account: OtpAccount) {
 
 async function copyCode(account: VaultAccount) {
   if (!isOtpAccount(account)) {
-    await navigator.clipboard.writeText(account.password);
-    notify(tr('toast.passwordCopied'));
+    await copyStoredPassword(account);
     return;
   }
   if (isHotp(account) && hotpInFlight.has(account.id)) return;
@@ -636,13 +709,47 @@ async function copyCode(account: VaultAccount) {
     await navigator.clipboard.writeText(code);
     await advanceHotpCounter(account);
     notify(tr('toast.codeCopied'));
+  } catch (error) {
+    notify(localizedError(error, 'toast.autofillFailed'), 'error');
   } finally {
     hotpInFlight.delete(account.id);
   }
 }
 
+async function copyStoredPassword(account: VaultAccount) {
+  if (!account.password) return;
+  await navigator.clipboard.writeText(account.password);
+  notify(tr('toast.passwordCopied'));
+}
+
+async function copyUsername(account: VaultAccount) {
+  await navigator.clipboard.writeText(account.account);
+  notify(tr('toast.usernameCopied'));
+}
+
 async function autofill(account: VaultAccount) {
   if (!activeTabId.value) return notify(tr('toast.tabUnavailable'), 'error');
+  if (isOtpAccount(account) && account.password) {
+    try {
+      const injection = await browser.scripting.executeScript({
+        target: { tabId: activeTabId.value },
+        func: fillLoginInPage,
+        args: [account.account, account.password],
+      });
+      const result = injection[0]?.result as FillResult | undefined;
+      if (result?.ok) {
+        notify(tr('autofill.filled'));
+        return;
+      }
+      if (result?.reason === 'ambiguous') {
+        notify(tr('autofill.ambiguous'), 'error');
+        return;
+      }
+    } catch {
+      notify(tr('toast.autofillNotAllowed'), 'error');
+      return;
+    }
+  }
   if (!isOtpAccount(account)) {
     try {
       const injection = await browser.scripting.executeScript({
@@ -669,8 +776,8 @@ async function autofill(account: VaultAccount) {
     const result = injection[0]?.result as FillResult | undefined;
     if (result?.ok) await advanceHotpCounter(account);
     notify(result ? tr(`autofill.${result.reason}` as TranslationKey) : tr('toast.autofillFailed'), result?.ok ? 'ok' : 'error');
-  } catch {
-    notify(tr('toast.autofillNotAllowed'), 'error');
+  } catch (error) {
+    notify(localizedError(error, 'toast.autofillNotAllowed'), 'error');
   } finally {
     hotpInFlight.delete(account.id);
   }
@@ -1164,7 +1271,7 @@ onBeforeUnmount(() => {
           </template>
           <form class="form-grid" @submit.prevent="saveAccount">
             <label>{{ tr('account.serviceName') }}<input v-model="addForm.issuer" required :placeholder="tr('account.servicePlaceholder')" /></label>
-            <label>{{ tr('account.accountName') }}<input v-model="addForm.account" required placeholder="name@example.com" /></label>
+            <label>{{ tr('account.accountName') }}<span class="input-with-actions account-input-actions"><input v-model="addForm.account" required placeholder="name@example.com" /><button type="button" class="inline-icon-button" :title="tr('generator.username')" :aria-label="tr('generator.username')" @click="openCredentialGenerator('username')"><Dices :size="17" /></button></span></label>
             <label class="full">{{ tr('account.accountType') }}<select v-model="addForm.type"><option value="login">{{ tr('account.passwordOnly') }}</option><option value="totp">TOTP</option><option value="hotp">HOTP</option></select></label>
             <label v-if="addForm.type !== 'login'" class="full">{{ tr('account.secret') }}<input v-model="addForm.secret" required autocomplete="off" spellcheck="false" :placeholder="tr('account.secretPlaceholder')" /></label>
             <label v-if="addForm.type !== 'login'">{{ tr('account.algorithm') }}<select v-model="addForm.algorithm"><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label>
@@ -1177,20 +1284,9 @@ onBeforeUnmount(() => {
                   <input v-model="addForm.password" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="tr('common.optional')" />
                   <button type="button" class="inline-icon-button" :title="tr(passwordVisible ? 'account.hidePassword' : 'account.showPassword')" :aria-label="tr(passwordVisible ? 'account.hidePassword' : 'account.showPassword')" @click="passwordVisible = !passwordVisible"><EyeOff v-if="passwordVisible" :size="16" /><Eye v-else :size="16" /></button>
                   <button type="button" class="inline-icon-button" :disabled="!addForm.password" :title="tr('account.copyPassword')" :aria-label="tr('account.copyPassword')" @click="copyAccountPassword"><Clipboard :size="16" /></button>
-                  <button type="button" class="inline-icon-button" :title="tr('account.generatePassword')" :aria-label="tr('account.generatePassword')" @click="passwordGeneratorOpen = !passwordGeneratorOpen"><Dices :size="17" /></button>
+                  <button type="button" class="inline-icon-button" :title="tr('account.generatePassword')" :aria-label="tr('account.generatePassword')" @click="openCredentialGenerator('password')"><Dices :size="17" /></button>
                 </span>
               </label>
-              <div v-if="passwordGeneratorOpen" class="password-generator">
-                <label class="password-length">{{ tr('account.passwordLength') }}<input v-model.number="passwordOptions.length" type="number" min="8" max="128" /></label>
-                <div class="password-options">
-                  <label><input v-model="passwordOptions.uppercase" type="checkbox" />{{ tr('account.uppercase') }}</label>
-                  <label><input v-model="passwordOptions.lowercase" type="checkbox" />{{ tr('account.lowercase') }}</label>
-                  <label><input v-model="passwordOptions.numbers" type="checkbox" />{{ tr('account.numbers') }}</label>
-                  <label><input v-model="passwordOptions.special" type="checkbox" />{{ tr('account.special') }}</label>
-                  <label class="full"><input v-model="passwordOptions.avoidAmbiguous" type="checkbox" />{{ tr('account.avoidAmbiguous') }}</label>
-                </div>
-                <button type="button" class="secondary" :disabled="!passwordCharacterTypesSelected" @click="createAccountPassword"><Dices :size="15" />{{ tr('account.generate') }}</button>
-              </div>
             </div>
             <div class="full custom-fields-section">
               <div class="field-section-heading"><span><strong>{{ tr('account.customFields') }}</strong><small>{{ tr('account.customFieldsHelp') }}</small></span><button type="button" class="secondary compact-button" @click="addCustomField"><Plus :size="15" />{{ tr('account.addField') }}</button></div>
@@ -1272,10 +1368,21 @@ onBeforeUnmount(() => {
                 <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
                 <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
               </button>
-              <button class="code-block" type="button" :title="tr(isOtpAccount(account) ? 'account.copyCode' : 'account.copyPassword')" :aria-label="tr(isOtpAccount(account) ? 'account.copyCode' : 'account.copyPassword')" @click="copyCode(account)"><b v-if="isOtpAccount(account)">{{ codes[account.id] }}</b><b v-else class="password-mask">••••••••</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i><small v-else-if="account.type === 'hotp'" class="hotp-counter">#{{ account.counter }}</small><small v-else class="login-kind">{{ tr('account.passwordOnly') }}</small></button>
+              <div v-if="isOtpAccount(account) && account.password" class="combined-copy-block">
+                <button class="combined-code" type="button" :title="tr('account.copyCode')" :aria-label="tr('account.copyCode')" @click="copyCode(account)"><b>{{ codes[account.id] }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i><small v-else>#{{ account.counter }}</small></button>
+                <span class="credential-copy-row">
+                  <button type="button" :title="tr('account.copyUsername')" :aria-label="tr('account.copyUsername')" @click="copyUsername(account)"><Clipboard :size="10" />{{ tr('account.copyUsernameShort') }}</button>
+                  <button type="button" :title="tr('account.copyPassword')" :aria-label="tr('account.copyPassword')" @click="copyStoredPassword(account)"><Clipboard :size="10" />{{ tr('account.copyPasswordShort') }}</button>
+                </span>
+              </div>
+              <button v-else-if="isOtpAccount(account)" class="code-block" type="button" :title="tr('account.copyCode')" :aria-label="tr('account.copyCode')" @click="copyCode(account)"><b>{{ codes[account.id] }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${(secondsRemaining(account.period, tick) / account.period) * 100}%` }"></i><small v-else class="hotp-counter">#{{ account.counter }}</small></button>
+              <div v-else class="credential-copy-block">
+                <button type="button" :title="tr('account.copyUsername')" :aria-label="tr('account.copyUsername')" @click="copyUsername(account)"><Clipboard :size="11" /><span>{{ tr('account.copyUsernameShort') }}</span></button>
+                <button type="button" :disabled="!account.password" :title="tr('account.copyPassword')" :aria-label="tr('account.copyPassword')" @click="copyCode(account)"><Clipboard :size="11" /><span>{{ tr('account.copyPasswordShort') }}</span></button>
+              </div>
             </div>
-            <div class="account-actions">
-              <button :title="tr(isOtpAccount(account) ? 'account.copyCode' : 'account.copyPassword')" @click="copyCode(account)"><Clipboard :size="15" />{{ tr(isOtpAccount(account) ? 'account.copy' : 'account.copyPasswordShort') }}</button>
+            <div class="account-actions" :class="{ 'login-actions': !isOtpAccount(account) }">
+              <button v-if="isOtpAccount(account)" :title="tr('account.copyCode')" @click="copyCode(account)"><Clipboard :size="15" />{{ tr('account.copy') }}</button>
               <button class="fill-action" :title="tr('account.fillCurrentPage')" @click="autofill(account)"><Zap :size="15" />{{ tr('account.autofill') }}</button>
               <button :title="tr('account.associateCurrentDomain')" :aria-label="tr('account.associateCurrentDomain')" @click="associateCurrentDomain(account)"><Link :size="15" /></button>
               <button :title="tr('account.edit')" :aria-label="tr('account.edit')" @click="editAccount(account)"><Pencil :size="15" /></button>
@@ -1351,6 +1458,44 @@ onBeforeUnmount(() => {
           <button class="secondary" :disabled="Boolean(settingsBusy)" @click="closeModal">{{ tr('common.cancel') }}</button>
           <button class="danger-button" :disabled="Boolean(settingsBusy)" @click="backupRequest('backup:delete-version', undefined, deletingBackupVersion)"><Trash2 :size="15" />{{ settingsBusy === 'backup:delete-version' ? tr('backup.deleteInProgress') : tr('backup.confirmDelete') }}</button>
         </div>
+      </section>
+
+      <section v-else-if="modal === 'generator'" class="modal-panel generator-panel" aria-modal="true" role="dialog">
+        <header class="modal-header"><div><h2>{{ tr('generator.title') }}</h2><p>{{ tr('generator.description') }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
+        <div class="generator-tabs" role="tablist">
+          <button type="button" :class="{ active: generatorMode === 'username' }" @click="selectGeneratorMode('username')">{{ tr('generator.username') }}</button>
+          <button type="button" :class="{ active: generatorMode === 'password' }" @click="selectGeneratorMode('password')">{{ tr('generator.password') }}</button>
+        </div>
+        <div class="generator-result">
+          <code>{{ generatedValue || tr('generator.invalidSettings') }}</code>
+          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.regenerate')" :aria-label="tr('generator.regenerate')" @click="regenerateCredential"><RefreshCw :size="16" /></button>
+          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.copy')" :aria-label="tr('generator.copy')" @click="copyGeneratedCredential"><Clipboard :size="16" /></button>
+        </div>
+        <p v-if="generatorError" class="generator-error">{{ generatorError }}</p>
+        <div v-if="generatorMode === 'username'" class="generator-settings">
+          <label class="check-setting"><input v-model="usernameOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
+          <label class="check-setting"><input v-model="usernameOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
+        </div>
+        <div v-else class="generator-settings">
+          <label class="full">{{ tr('generator.passwordType') }}<select v-model="passwordGeneratorType" @change="regenerateCredential"><option value="password">{{ tr('generator.randomPassword') }}</option><option value="passphrase">{{ tr('generator.passphrase') }}</option></select></label>
+          <template v-if="passwordGeneratorType === 'password'">
+            <label>{{ tr('account.passwordLength') }}<input v-model.number="passwordOptions.length" type="number" min="8" max="128" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.minNumbers') }}<input v-model.number="passwordOptions.minNumbers" type="number" min="0" max="9" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.minSpecial') }}<input v-model.number="passwordOptions.minSpecial" type="number" min="0" max="9" @input="regenerateCredential" /></label>
+            <label class="check-setting"><input v-model="passwordOptions.uppercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.uppercase') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.lowercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.lowercase') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.numbers" type="checkbox" @change="regenerateCredential" />{{ tr('account.numbers') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.special" type="checkbox" @change="regenerateCredential" />{{ tr('account.special') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.avoidAmbiguous" type="checkbox" @change="regenerateCredential" />{{ tr('account.avoidAmbiguous') }}</label>
+          </template>
+          <template v-else>
+            <label>{{ tr('generator.wordCount') }}<input v-model.number="passphraseOptions.words" type="number" min="3" max="20" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.separator') }}<input v-model="passphraseOptions.separator" maxlength="10" @input="regenerateCredential" /></label>
+            <label class="check-setting"><input v-model="passphraseOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
+            <label class="check-setting"><input v-model="passphraseOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
+          </template>
+        </div>
+        <div class="modal-actions"><button class="secondary" @click="closeModal">{{ tr('common.cancel') }}</button><button class="primary" :disabled="!generatedValue || (generatorMode === 'password' && !passwordCharacterTypesSelected)" @click="applyGeneratedCredential"><Check :size="15" />{{ tr('generator.use') }}</button></div>
       </section>
     </div>
   </main>

@@ -4,7 +4,7 @@
 
 [English](README.md) · [简体中文](docs/readme/README.zh-CN.md) · [日本語](docs/readme/README.ja.md) · [한국어](docs/readme/README.ko.md) · [Русский](docs/readme/README.ru.md) · [Español](docs/readme/README.es.md) · [Français](docs/readme/README.fr.md) · [Deutsch](docs/readme/README.de.md) · [Português](docs/readme/README.pt-BR.md)
 
-O2FA is an open-source authenticator for browsers and Android. It keeps TOTP and HOTP accounts in an encrypted local vault, supports encrypted WebDAV backups, and makes browser-based sign-ins faster with domain and IP matching.
+O2FA is an open-source authenticator and personal credential vault for browsers and Android. It keeps verification codes, usernames, passwords, and account metadata in an encrypted local vault, supports encrypted WebDAV backups, and makes browser-based sign-ins faster with domain and IP matching.
 
 ![O2FA browser extension](apps/extension/store-assets/o2fa-store-screenshot-1280x800.png)
 
@@ -13,7 +13,10 @@ O2FA is an open-source authenticator for browsers and Android. It keeps TOTP and
 ## Highlights
 
 - **TOTP and HOTP:** SHA-1, SHA-256, and SHA-512; 6- or 8-digit codes; custom TOTP periods and persistent HOTP counters.
-- **Browser assistance:** match accounts by domain keywords or IP addresses, then copy or fill a code without searching through the full list.
+- **Password vault:** store a username and password with or without TOTP/HOTP, plus notes and multiple custom fields.
+- **Inline browser autofill:** O2FA marks a suitable sign-in field once, lists matching accounts in a movable panel, and fills usernames, passwords, or verification codes after an explicit click.
+- **Save and update prompts:** after a login or registration form is submitted, O2FA can offer to save a new credential or update an existing password.
+- **Credential generator:** create random-word usernames, configurable 12-character passwords by default, or multi-word passphrases.
 - **Flexible import:** scan the current page, use a camera, select a QR image, enter a Base32 secret, or import a Google Authenticator migration QR code.
 - **Encrypted local storage:** accounts are protected with a master password and AES-256-GCM.
 - **Android biometrics:** unlock the mobile vault through the system biometric prompt and Android Keystore.
@@ -26,7 +29,7 @@ O2FA is an open-source authenticator for browsers and Android. It keeps TOTP and
 
 | Client | Status | Main capabilities |
 | --- | --- | --- |
-| Chrome / Edge / Firefox extension | Development preview | Account matching, copy, autofill, QR import/export, WebDAV backup |
+| Chrome / Edge / Firefox extension | Development preview | Password and OTP vault, inline autofill, save prompts, QR import/export, WebDAV backup |
 | Android app | Development preview | Camera and image import, biometric unlock, file export, WebDAV backup, update checks |
 
 The two clients use the same account model and encrypted backup format. A backup created by either client can be restored by the other with the same master password.
@@ -80,6 +83,14 @@ O2FA accepts standard `otpauth://totp/` and `otpauth://hotp/` QR codes. Accounts
 
 Google Authenticator migration QR codes may contain multiple TOTP and HOTP accounts. O2FA imports and exports both types in the same migration payload.
 
+An account may contain only a username and password, only a verification code, or both. Notes and custom key-value fields can hold recovery codes, security answers, and other account-specific information.
+
+### Generate credentials
+
+The browser extension includes the same generator in the account editor and the inline page panel. Random passwords support configurable length, uppercase and lowercase letters, numbers, special characters, minimum number and special-character counts, and ambiguous-character exclusion. Password defaults to 12 characters. Passphrases support word count, separator, capitalization, and an optional number. Username generation uses random words with optional capitalization and a number.
+
+Generated values can be copied, inserted into an O2FA account, or filled into the current page.
+
 ### Match websites
 
 Browser matching uses explicit keywords rather than requiring a complete host name. Rules are separated with commas; words inside one rule must all match.
@@ -93,7 +104,9 @@ gmail google
 gmail google, 192.168.1.10
 ```
 
-IPv4 and IPv6 addresses are supported. O2FA ignores the protocol, port, path, query string, and fragment. It does not inspect page content, cookies, passwords, or browsing history.
+IPv4 and IPv6 addresses are supported. O2FA ignores the protocol, port, path, query string, and fragment when matching an account. It does not read cookies or send browsing history to an O2FA service.
+
+To provide inline autofill and save/update prompts, the browser extension detects eligible sign-in fields and reads the submitted username and password locally when a login or registration form is submitted. Captured credentials remain in extension memory for a short time while the prompt is shown. They are stored only after confirmation and are never submitted by O2FA.
 
 ### Back up and restore
 
@@ -121,6 +134,7 @@ Accounts in trash are excluded from exports and do not generate codes.
 - WebDAV credentials remain on the device and are not included in remote backups.
 - Biometric unlock uses the operating system prompt and Android Keystore-backed storage.
 - Browser autofill runs only after an explicit click and never submits a form.
+- Browser save detection runs locally when a sign-in or registration form is submitted; saving or updating the encrypted vault always requires confirmation.
 - “Never expire” stores unlock material on the device and should only be used on a trusted personal device.
 
 No authenticator replaces account recovery codes. Keep recovery codes offline and test them before relying on O2FA as your only authenticator.

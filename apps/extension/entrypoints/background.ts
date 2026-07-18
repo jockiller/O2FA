@@ -23,13 +23,18 @@ import {
   uploadWebDavBackup,
   uploadWebDavBackupFile,
 } from '../lib/webdav';
-import { matchScore, parsePageUrl } from '../lib/url-match';
+import { matchScore, parsePageUrl, suggestedKeyword, type PageContext } from '../lib/url-match';
+import type { InlineAutofillMessage, InlineAutofillResponse } from '../lib/inline-autofill';
+import type { VaultAccount } from '../lib/types';
+import { isHotp, isOtpAccount } from '../lib/account';
+import { advanceHotp, generateOtp } from '../lib/otp';
 import {
   exportVaultBackup,
   importVaultBackup,
   loadAccounts,
   loadBackupProfiles,
   removeBackupProfile,
+  saveAccounts,
   saveBackupProfile,
 } from '../lib/vault';
 
@@ -39,6 +44,7 @@ const ACTION_ICON_PATHS = {
   32: '/icons/icon-32.png',
 } as const;
 const VAULT_KEY = 'o2fa.vault';
+const SESSION_KEY = 'o2fa.sessionKey';
 const AUTO_BACKUP_STATUS_KEY = 'o2fa.autoBackupStatus';
 const AUTO_BACKUP_DELAY_MS = 800;
 let autoBackupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -56,6 +62,237 @@ interface BackupMessage {
   password?: string;
   versionId?: string;
   seenAt?: number;
+}
+
+interface RuntimeMessageSender {
+  url?: string;
+  tab?: { id?: number; url?: string };
+}
+
+interface PendingCredential {
+  id: string;
+  tabId: number;
+  page: PageContext;
+  service: string;
+  username: string;
+  password: string;
+  existingAccountId?: string;
+  expiresAt: number;
+}
+
+const PENDING_CREDENTIAL_TTL_MS = 2 * 60 * 1000;
+const pendingCredentials = new Map<number, PendingCredential>();
+const pendingCredentialTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const stagedUsernames = new Map<number, { page: PageContext; username: string; expiresAt: number }>();
+const recentSelections = new Map<number, { page: PageContext; accountId: string; username: string; expiresAt: number }>();
+
+function sameSite(left: PageContext, right: PageContext): boolean {
+  const siteKey = (hostname: string) => {
+    if (hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return hostname;
+    const parts = hostname.split('.');
+    if (parts.length <= 2) return hostname;
+    const secondLevelSuffixes = new Set(['ac', 'co', 'com', 'edu', 'gov', 'net', 'org']);
+    const suffixLength = parts.at(-1)?.length === 2 && secondLevelSuffixes.has(parts.at(-2) ?? '') ? 3 : 2;
+    return parts.slice(-suffixLength).join('.');
+  };
+  return siteKey(left.hostname) === siteKey(right.hostname);
+}
+
+function validText(value: unknown, maximum: number): value is string {
+  return typeof value === 'string' && value.length <= maximum;
+}
+
+function deletePendingCredential(tabId: number): void {
+  pendingCredentials.delete(tabId);
+  clearTimeout(pendingCredentialTimers.get(tabId));
+  pendingCredentialTimers.delete(tabId);
+}
+
+function setPendingCredential(value: PendingCredential): void {
+  deletePendingCredential(value.tabId);
+  pendingCredentials.set(value.tabId, value);
+  pendingCredentialTimers.set(value.tabId, setTimeout(() => {
+    deletePendingCredential(value.tabId);
+  }, Math.max(0, value.expiresAt - Date.now())));
+}
+
+function clearPendingCredentials(): void {
+  [...pendingCredentials.keys()].forEach(deletePendingCredential);
+}
+
+function clearExpiredCredentialState(now = Date.now()): void {
+  pendingCredentials.forEach((value, tabId) => {
+    if (value.expiresAt <= now) deletePendingCredential(tabId);
+  });
+  stagedUsernames.forEach((value, tabId) => {
+    if (value.expiresAt <= now) stagedUsernames.delete(tabId);
+  });
+  recentSelections.forEach((value, tabId) => {
+    if (value.expiresAt <= now) recentSelections.delete(tabId);
+  });
+}
+
+async function handleInlineAutofillMessage(
+  message: InlineAutofillMessage,
+  sender: RuntimeMessageSender,
+): Promise<InlineAutofillResponse> {
+  const page = parsePageUrl(sender.url ?? sender.tab?.url);
+  if (!page) return { ok: false, error: 'invalid_page' };
+  const tabId = sender.tab?.id;
+  clearExpiredCredentialState();
+
+  if (message.type === 'autofill:inline:pending') {
+    if (tabId === undefined) return { ok: false, error: 'not_allowed' };
+    const pending = pendingCredentials.get(tabId);
+    if (!pending || !sameSite(pending.page, page)) return { ok: true, status: 'none' };
+    try {
+      await loadAccounts();
+    } catch {
+      deletePendingCredential(tabId);
+      return { ok: true, status: 'locked', accounts: [] };
+    }
+    return {
+      ok: true,
+      status: 'prompt',
+      prompt: {
+        id: pending.id,
+        action: pending.existingAccountId ? 'update' : 'save',
+        service: pending.service,
+        username: pending.username,
+        password: pending.password,
+      },
+    };
+  }
+
+  if (message.type === 'autofill:inline:dismiss') {
+    if (tabId === undefined || !validText(message.promptId, 100)) return { ok: false, error: 'invalid_data' };
+    const pending = pendingCredentials.get(tabId);
+    if (!pending || pending.id !== message.promptId) return { ok: false, error: 'expired' };
+    deletePendingCredential(tabId);
+    return { ok: true, status: 'dismissed' };
+  }
+
+  let accounts: VaultAccount[];
+  try {
+    accounts = await loadAccounts();
+  } catch {
+    return { ok: true, status: 'locked', accounts: [] };
+  }
+
+  if (message.type === 'autofill:inline:capture') {
+    if (tabId === undefined || !validText(message.service, 160) || !validText(message.username, 512) || !validText(message.password, 4096)) {
+      return { ok: false, error: 'invalid_data' };
+    }
+    const expiresAt = Date.now() + PENDING_CREDENTIAL_TTL_MS;
+    if (!message.password) {
+      if (message.username.trim()) stagedUsernames.set(tabId, { page, username: message.username.trim(), expiresAt });
+      return { ok: true, status: 'staged' };
+    }
+    const staged = stagedUsernames.get(tabId);
+    const recent = recentSelections.get(tabId);
+    const stagedUsername = staged && sameSite(staged.page, page) ? staged.username : '';
+    const recentSelection = recent && sameSite(recent.page, page) ? recent : undefined;
+    const username = message.username.trim() || stagedUsername || recentSelection?.username || '';
+    const matchingAccounts = accounts.filter((account) => !account.deletedAt && matchScore(account, page) > 0);
+    const existing = matchingAccounts.find((account) => account.account.trim().toLowerCase() === username.toLowerCase())
+      ?? matchingAccounts.find((account) => account.id === recentSelection?.accountId);
+    if (existing && (existing.password ?? '') === message.password) {
+      deletePendingCredential(tabId);
+      stagedUsernames.delete(tabId);
+      return { ok: true, status: 'none' };
+    }
+    setPendingCredential({
+      id: crypto.randomUUID(),
+      tabId,
+      page,
+      service: message.service.trim() || page.hostname,
+      username,
+      password: message.password,
+      existingAccountId: existing?.id,
+      expiresAt,
+    });
+    stagedUsernames.delete(tabId);
+    return { ok: true, status: 'captured' };
+  }
+
+  if (message.type === 'autofill:inline:commit') {
+    if (tabId === undefined || !validText(message.promptId, 100) || !validText(message.username, 512) || !validText(message.password, 4096) || !message.username.trim()) {
+      return { ok: false, error: 'invalid_data' };
+    }
+    const pending = pendingCredentials.get(tabId);
+    if (!pending || pending.id !== message.promptId || !sameSite(pending.page, page)) return { ok: false, error: 'expired' };
+    const existing = pending.existingAccountId
+      ? accounts.find((account) => account.id === pending.existingAccountId && !account.deletedAt)
+      : undefined;
+    const updated: VaultAccount[] = existing
+      ? accounts.map((account) => account.id === existing.id
+        ? { ...account, account: message.username.trim(), password: message.password }
+        : account)
+      : [...accounts, {
+        id: crypto.randomUUID(),
+        type: 'login',
+        issuer: pending.service,
+        account: message.username.trim(),
+        password: message.password,
+        customFields: [],
+        notes: '',
+        keywords: [suggestedKeyword(pending.page)].filter(Boolean),
+        createdAt: Date.now(),
+      }];
+    await saveAccounts(updated);
+    deletePendingCredential(tabId);
+    recentSelections.delete(tabId);
+    return { ok: true, status: 'saved' };
+  }
+
+  const matching = accounts
+    .filter((account) => !account.deletedAt)
+    .map((account) => ({ account, score: matchScore(account, page) }))
+    .filter(({ score }) => score > 0)
+    .sort((left, right) => right.score - left.score || left.account.issuer.localeCompare(right.account.issuer));
+
+  if (message.type === 'autofill:inline:list') {
+    const usable = matching.filter(({ account }) => message.fieldKind === 'otp'
+      ? isOtpAccount(account)
+      : account.type === 'login' || Boolean(account.password));
+    return {
+      ok: true,
+      status: 'ready',
+      accounts: usable.map(({ account }) => ({
+        id: account.id,
+        issuer: account.issuer,
+        username: account.account,
+        hasPassword: Boolean(account.password),
+        hasOtp: isOtpAccount(account),
+      })),
+    };
+  }
+
+  const selected = matching.find(({ account }) => account.id === message.accountId)?.account;
+  if (!selected) return { ok: false, error: 'not_allowed' };
+  if (message.fieldKind === 'otp') {
+    if (!isOtpAccount(selected)) return { ok: false, error: 'not_allowed' };
+    const code = await generateOtp(selected);
+    if (isHotp(selected)) {
+      await saveAccounts(accounts.map((account) => account.id === selected.id ? advanceHotp(selected) : account));
+    }
+    return { ok: true, status: 'otp', code };
+  }
+  if (selected.type !== 'login' && !selected.password) return { ok: false, error: 'not_allowed' };
+  if (tabId !== undefined) {
+    recentSelections.set(tabId, {
+      page,
+      accountId: selected.id,
+      username: selected.account,
+      expiresAt: Date.now() + PENDING_CREDENTIAL_TTL_MS,
+    });
+  }
+  return {
+    ok: true,
+    status: 'credential',
+    username: selected.account,
+    password: selected.password ?? '',
+  };
 }
 
 async function configFor(message: BackupMessage): Promise<WebDavBackupConfig> {
@@ -357,13 +594,28 @@ export default defineBackground(() => {
   browser.storage.onChanged.addListener((changes, areaName) => {
     void updateAllBadges();
     if (areaName === 'local' && changes[VAULT_KEY]) scheduleAutoBackup();
+    if (areaName === 'session' && changes[SESSION_KEY]?.newValue === undefined) {
+      clearPendingCredentials();
+      stagedUsernames.clear();
+      recentSelections.clear();
+    }
   });
 
-  browser.runtime.onMessage.addListener((message: unknown) => {
+  browser.runtime.onMessage.addListener((message: unknown, sender: RuntimeMessageSender) => {
     if (!message || typeof message !== 'object' || !('type' in message)) return undefined;
+    const messageType = (message as { type?: unknown }).type;
+    if (typeof messageType === 'string' && messageType.startsWith('autofill:inline:')) {
+      return handleInlineAutofillMessage(message as InlineAutofillMessage, sender);
+    }
     const backupMessage = message as Partial<BackupMessage>;
     if (typeof backupMessage.type !== 'string' || !backupMessage.type.startsWith('backup:')) return undefined;
     return handleBackupMessage(backupMessage as BackupMessage);
+  });
+
+  browser.tabs.onRemoved.addListener((tabId) => {
+    deletePendingCredential(tabId);
+    stagedUsernames.delete(tabId);
+    recentSelections.delete(tabId);
   });
 
   void updateAllBadges();

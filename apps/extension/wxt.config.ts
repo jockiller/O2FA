@@ -11,7 +11,7 @@ export default defineConfig({
       default_locale: 'en',
       version: '0.1.3',
       permissions: ['activeTab', 'scripting', 'storage', 'tabs'],
-      optional_host_permissions: ['https://*/*', 'http://*/*'],
+      host_permissions: ['https://*/*', 'http://*/*'],
       ...(browser !== 'firefox' && extensionKey ? { key: extensionKey } : {}),
       ...(browser === 'firefox' ? {
         browser_specific_settings: {
