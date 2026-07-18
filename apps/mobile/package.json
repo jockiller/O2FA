@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "build:android": "tauri android build --apk --target aarch64 --verbose",
+    "build:android:release": "O2FA_ANDROID_OFFICIAL_BUILD=1 tauri android build --apk --target aarch64 --verbose",
     "check": "vue-tsc --noEmit",
     "tauri": "tauri"
   },

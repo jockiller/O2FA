@@ -14,6 +14,7 @@
     "mobile:android": "pnpm --filter @o2fa/mobile tauri android dev",
     "mobile:build": "pnpm --filter @o2fa/mobile tauri build",
     "mobile:build:android": "pnpm --filter @o2fa/mobile build:android",
+    "mobile:build:android:release": "pnpm --filter @o2fa/mobile build:android:release",
     "mobile:check": "pnpm --filter @o2fa/mobile check"
   }
 }

@@ -70,6 +70,7 @@ pnpm mobile:build:android
 ```
 
 The Android target requires API 28 or later. Build and signing details are kept in the mobile project configuration.
+Local Android builds use `com.jockiller.o2fa.local` and appear as **O2FA Local**, so they can be installed alongside the official GitHub release (`com.jockiller.o2fa`). The release workflow uses `pnpm mobile:build:android:release` to produce the official package.
 
 ## Basic use
 

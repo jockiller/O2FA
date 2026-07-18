@@ -109,7 +109,7 @@ jobs:
         run: |
           set -o pipefail
           BUILD_LOG="$RUNNER_TEMP/android-build.log"
-          if pnpm mobile:build:android 2>&1 | tee "$BUILD_LOG"; then
+          if pnpm mobile:build:android:release 2>&1 | tee "$BUILD_LOG"; then
             exit 0
           fi
           DETAILS="$(tail -120 "$BUILD_LOG" \

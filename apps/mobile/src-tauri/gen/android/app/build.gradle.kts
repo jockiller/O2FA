@@ -21,17 +21,20 @@ val keystoreProperties = Properties().apply {
 }
 val hasReleaseSigning = listOf("keyAlias", "keyPassword", "storeFile", "storePassword")
     .all { !keystoreProperties.getProperty(it).isNullOrBlank() }
+val isOfficialBuild = System.getenv("O2FA_ANDROID_OFFICIAL_BUILD") == "1"
 
 android {
     compileSdk = 36
     namespace = "com.jockiller.o2fa"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.jockiller.o2fa"
+        manifestPlaceholders["appName"] = if (isOfficialBuild) "O2FA" else "O2FA Local"
+        applicationId = if (isOfficialBuild) "com.jockiller.o2fa" else "com.jockiller.o2fa.local"
         minSdk = 28
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val configuredVersionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        versionName = if (isOfficialBuild) configuredVersionName else "$configuredVersionName-local"
     }
     signingConfigs {
         if (hasReleaseSigning) {
