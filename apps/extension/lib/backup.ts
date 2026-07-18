@@ -9,6 +9,10 @@ export interface WebDavBackupConfig {
   /** Retained internally only for locating backups created before versioned files. */
   fileName: string;
   autoBackup: boolean;
+  /** Latest remote version uploaded or restored by this client. */
+  lastKnownVersion?: string;
+  /** Newest remote backup timestamp accepted or skipped by this client. */
+  lastKnownBackupAt?: number;
 }
 
 export type BackupProviderConfig = WebDavBackupConfig;
@@ -71,6 +75,12 @@ export function normalizeBackupConfig(value: unknown): BackupProviderConfig | nu
       folder: cleanFolder(config.folder) || cleanFolder(separator < 0 ? '' : legacyPath.slice(0, separator)),
       fileName: separator < 0 ? legacyPath : legacyPath.slice(separator + 1),
       autoBackup: config.autoBackup === true,
+      ...(typeof config.lastKnownVersion === 'string' && config.lastKnownVersion
+        ? { lastKnownVersion: config.lastKnownVersion }
+        : {}),
+      ...(typeof config.lastKnownBackupAt === 'number' && Number.isFinite(config.lastKnownBackupAt)
+        ? { lastKnownBackupAt: config.lastKnownBackupAt }
+        : {}),
     };
   }
   return null;

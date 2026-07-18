@@ -51,10 +51,11 @@ interface ActionImageData extends ImageData {
 }
 
 interface BackupMessage {
-  type: 'backup:config:get' | 'backup:status' | 'backup:connect' | 'backup:upload' | 'backup:versions' | 'backup:restore' | 'backup:delete-version' | 'backup:disconnect' | 'backup:auto:set';
+  type: 'backup:config:get' | 'backup:status' | 'backup:connect' | 'backup:upload' | 'backup:versions' | 'backup:restore' | 'backup:delete-version' | 'backup:disconnect' | 'backup:auto:set' | 'backup:seen';
   config?: WebDavBackupConfig;
   password?: string;
   versionId?: string;
+  seenAt?: number;
 }
 
 async function configFor(message: BackupMessage): Promise<WebDavBackupConfig> {
@@ -151,10 +152,11 @@ async function runAutoBackups(): Promise<void> {
     );
     if (!targets.length) return;
 
-    const settled = await Promise.allSettled(targets.map(async (config) => ({
-      provider: config.provider,
-      ...await uploadBackupVersion(config),
-    })));
+    const settled = await Promise.allSettled(targets.map(async (config) => {
+      const uploaded = await uploadBackupVersion(config);
+      await saveBackupProfile({ ...config, lastKnownVersion: uploaded.version.id, lastKnownBackupAt: uploaded.version.createdAt });
+      return { provider: config.provider, ...uploaded };
+    }));
     const status = Object.fromEntries(settled.map((result, index) => {
       const provider = targets[index]!.provider;
       return result.status === 'fulfilled'
@@ -205,6 +207,11 @@ async function handleBackupMessage(message: BackupMessage) {
       await saveBackupProfile(config);
       return { ok: true };
     }
+    if (message.type === 'backup:seen') {
+      if (typeof message.seenAt !== 'number' || !Number.isFinite(message.seenAt)) throw new Error('Backup date is invalid');
+      await saveBackupProfile({ ...config, lastKnownBackupAt: Math.max(config.lastKnownBackupAt ?? 0, message.seenAt) });
+      return { ok: true };
+    }
     if (message.type === 'backup:connect') {
       await ensureWebDavBackupFolder(config);
       await listWebDavBackupFiles(config);
@@ -214,7 +221,7 @@ async function handleBackupMessage(message: BackupMessage) {
     }
     if (message.type === 'backup:upload') {
       const { metadata, version } = await uploadBackupVersion(config);
-      await saveBackupProfile(config);
+      await saveBackupProfile({ ...config, lastKnownVersion: version.id, lastKnownBackupAt: version.createdAt });
       return { ok: true, connected: true, metadata, version };
     }
     if (message.type === 'backup:versions') {
@@ -225,14 +232,33 @@ async function handleBackupMessage(message: BackupMessage) {
     if (message.type === 'backup:delete-version') {
       if (!message.versionId) throw Object.assign(new Error('Backup version is required'), { code: 'backup_not_found' });
       await deleteBackupVersion(config, message.versionId);
+      const versions = await remoteBackupVersions(config);
+      await saveBackupProfile({
+        ...config,
+        lastKnownVersion: versions[0]?.id,
+        lastKnownBackupAt: Math.max(config.lastKnownBackupAt ?? 0, versions[0]?.createdAt ?? 0),
+      });
       return {
         ok: true,
         connected: true,
-        versions: await remoteBackupVersions(config),
+        versions,
       };
     }
     if (!message.password) throw new Error('Master password is required');
-    const accounts = await importVaultBackup(await backupForVersion(config, message.versionId), message.password);
+    const versions = await remoteBackupVersions(config);
+    const selectedVersion = message.versionId ?? versions[0]?.id;
+    if (!selectedVersion) throw Object.assign(new Error('Backup not found'), { code: 'backup_not_found' });
+    const selected = versions.find((version) => version.id === selectedVersion);
+    const updatedConfig = {
+      ...config,
+      lastKnownVersion: selectedVersion,
+      lastKnownBackupAt: Math.max(config.lastKnownBackupAt ?? 0, selected?.createdAt ?? 0),
+    };
+    const accounts = await importVaultBackup(
+      await backupForVersion(config, selectedVersion),
+      message.password,
+      updatedConfig,
+    );
     await updateAllBadges();
     return { ok: true, connected: true, restoredAccounts: accounts.length };
   } catch (error) {

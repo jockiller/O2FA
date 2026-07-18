@@ -255,12 +255,27 @@ export async function exportVaultBackup(): Promise<VaultBackupEnvelope> {
   };
 }
 
-export async function importVaultBackup(value: unknown, password: string): Promise<OtpAccount[]> {
+export async function importVaultBackup(
+  value: unknown,
+  password: string,
+  backupProfile?: BackupProviderConfig,
+): Promise<OtpAccount[]> {
   const envelope = validateVaultBackup(value);
   const key = await deriveKey(password, fromBase64(envelope.vault.salt), envelope.vault.iterations);
   const accounts = await decrypt(envelope.vault, key);
-  await browser.storage.local.remove(BACKUP_PROFILES_KEY);
+  let profiles: BackupProfiles = {};
+  try {
+    profiles = await loadBackupProfiles();
+  } catch {
+    // A damaged legacy preference record should not prevent vault recovery.
+  }
+  if (backupProfile) profiles[backupProfile.provider] = backupProfile;
   await browser.storage.local.set({ [VAULT_KEY]: { ...envelope.vault } });
+  if (Object.keys(profiles).length) {
+    await browser.storage.local.set({ [BACKUP_PROFILES_KEY]: await encryptPreferences(profiles, key) });
+  } else {
+    await browser.storage.local.remove(BACKUP_PROFILES_KEY);
+  }
   await lockVault();
   return accounts;
 }

@@ -2,7 +2,7 @@
 * { box-sizing: border-box; }
 html, body, #app { width: 100%; min-width: 320px; height: 100%; margin: 0; overflow: hidden; }
 body { background: #f8faf8; }
-button, input, select { font: inherit; letter-spacing: 0; }
+button, input, select, textarea { font: inherit; letter-spacing: 0; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 button:disabled { opacity: .55; }
 .visually-hidden { position: fixed; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
@@ -19,8 +19,9 @@ button:disabled { opacity: .55; }
 .auth-copy p { margin: 0; color: #68736c; line-height: 1.55; font-size: 14px; }
 .auth-form { display: grid; gap: 15px; padding: 27px 28px 0; }
 label { display: grid; gap: 7px; color: #47544c; font-size: 13px; font-weight: 650; }
-input, select { width: 100%; min-height: 46px; border: 1px solid #ccd4ce; border-radius: 7px; padding: 0 12px; color: #17211b; background: #fff; outline: none; }
-input:focus, select:focus { border-color: #317652; box-shadow: 0 0 0 3px rgba(49,118,82,.12); }
+input, select, textarea { width: 100%; min-height: 46px; border: 1px solid #ccd4ce; border-radius: 7px; padding: 0 12px; color: #17211b; background: #fff; outline: none; }
+textarea { padding-top: 11px; padding-bottom: 11px; }
+input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0 0 0 3px rgba(49,118,82,.12); }
 .local-note { display: flex; align-items: center; justify-content: center; gap: 7px; margin: auto 20px 24px; color: #77827b; font-size: 11px; text-align: center; }
 .primary, .secondary, .danger { min-height: 43px; border: 0; border-radius: 7px; padding: 0 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; font-size: 13px; }
 .primary { color: #fff; background: #1e6242; }
@@ -85,6 +86,7 @@ input:focus, select:focus { border-color: #317652; box-shadow: 0 0 0 3px rgba(49
 .page-content { padding: 19px 18px 30px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
 .form-grid .full { grid-column: 1 / -1; }
+.form-grid textarea { min-height: 88px; resize: vertical; }
 .import-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; padding-bottom: 3px; }
 .import-warning { margin: 0; color: #8a5b24; font-size: 11px; line-height: 1.45; }
 .form-actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; padding-top: 5px; }

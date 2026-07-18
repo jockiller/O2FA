@@ -109,6 +109,7 @@ const restorePassword = ref('');
 const backupVersions = ref<Array<{ id: string; createdAt: number }>>([]);
 const selectedBackupVersion = ref('');
 const deletingBackupVersion = ref('');
+const automaticBackupPrompt = ref(false);
 const fileInput = ref<HTMLInputElement>();
 const videoElement = ref<HTMLVideoElement>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -219,6 +220,7 @@ async function initialize() {
       } else await restorePopupState();
     }
     popupStateReady = phase.value === 'ready';
+    if (phase.value === 'ready') void checkRemoteBackupUpdate();
   } catch (error) {
     phase.value = 'locked';
     notify(localizedError(error, 'toast.initFailed'), 'error');
@@ -344,6 +346,7 @@ async function submitPassword() {
     passwordConfirm.value = '';
     await refreshCodes();
     phase.value = 'ready';
+    void checkRemoteBackupUpdate();
     if (standaloneImageImport) {
       resetAddForm();
       editingId.value = undefined;
@@ -714,6 +717,27 @@ async function openSettings() {
   }
 }
 
+async function checkRemoteBackupUpdate() {
+  if (standaloneImageImport) return;
+  try {
+    const configResponse = await browser.runtime.sendMessage({ type: 'backup:config:get' }) as BackupResponse;
+    const config = normalizeBackupProfiles(configResponse.profiles).webdav;
+    if (!config || configResponse.locked) return;
+    backupProfiles.value = { webdav: config };
+    Object.assign(webDavForm, config);
+    const response = await browser.runtime.sendMessage({ type: 'backup:versions' }) as BackupResponse;
+    const latest = response.ok ? response.versions?.[0] : undefined;
+    if (!latest || latest.id === config.lastKnownVersion || latest.createdAt <= (config.lastKnownBackupAt ?? 0)) return;
+    backupVersions.value = response.versions ?? [];
+    selectedBackupVersion.value = latest.id;
+    restorePassword.value = '';
+    automaticBackupPrompt.value = true;
+    modal.value = 'backup-restore';
+  } catch {
+    // Startup synchronization checks stay silent when the server is unavailable.
+  }
+}
+
 async function updateLanguage() {
   settings.value = await saveSettings({ language: settings.value.language });
   document.documentElement.lang = locale.value;
@@ -818,6 +842,7 @@ async function backupRequest(
       backupVersions.value = [];
       selectedBackupVersion.value = '';
       modal.value = 'none';
+      automaticBackupPrompt.value = false;
       phase.value = 'locked';
       accounts.value = [];
       codes.value = {};
@@ -846,6 +871,7 @@ async function toggleBackupManager() {
 }
 
 function selectVersionToRestore(versionId: string) {
+  automaticBackupPrompt.value = false;
   selectedBackupVersion.value = versionId;
   deletingBackupVersion.value = '';
   restorePassword.value = '';
@@ -881,11 +907,20 @@ function formatBackupTime(): string {
   return tr('backup.lastBackup', { time });
 }
 
-function closeModal() {
+async function closeModal() {
   if (
     (modal.value === 'backup-delete' && settingsBusy.value === 'backup:delete-version')
     || (modal.value === 'backup-restore' && settingsBusy.value === 'backup:restore')
   ) return;
+  if (modal.value === 'backup-restore' && automaticBackupPrompt.value) {
+    const version = backupVersions.value.find((item) => item.id === selectedBackupVersion.value);
+    if (version) {
+      webDavForm.lastKnownBackupAt = Math.max(webDavForm.lastKnownBackupAt ?? 0, version.createdAt);
+      if (backupProfiles.value.webdav) backupProfiles.value.webdav.lastKnownBackupAt = webDavForm.lastKnownBackupAt;
+      await browser.runtime.sendMessage({ type: 'backup:seen', seenAt: version.createdAt }).catch(() => undefined);
+    }
+  }
+  automaticBackupPrompt.value = false;
   stopCamera();
   modal.value = 'none';
   exportImage.value = '';
@@ -1072,7 +1107,7 @@ onBeforeUnmount(() => {
             <label v-if="addForm.type === 'totp'">{{ tr('account.periodSeconds') }}<input v-model.number="addForm.period" type="number" min="5" max="300" required /></label>
             <label v-else>{{ tr('account.counter') }}<input v-model.number="addForm.counter" type="number" min="0" max="9007199254740991" required /></label>
             <label class="full">{{ tr('account.matchRules') }}<input v-model="addForm.keywords" :placeholder="tr('account.matchRulesPlaceholder')" /><small>{{ tr('account.matchRulesHelp') }}</small></label>
-            <label class="full">{{ tr('account.notes') }}<input v-model="addForm.notes" :placeholder="tr('common.optional')" /></label>
+            <label class="full">{{ tr('account.notes') }}<textarea v-model="addForm.notes" rows="3" :placeholder="tr('common.optional')"></textarea></label>
             <div class="page-actions account-form-actions full">
               <button v-if="editingAccount" type="button" class="danger-button" @click="openDelete(editingAccount)"><Trash2 :size="16" />{{ tr('account.delete') }}</button>
               <span class="form-submit-actions"><button type="button" class="secondary" @click="goToList">{{ tr('common.cancel') }}</button><button class="primary" :disabled="busy" type="submit"><Check :size="16" />{{ tr(editingId ? 'account.saveChanges' : 'account.saveNew') }}</button></span>

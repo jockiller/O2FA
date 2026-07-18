@@ -14,6 +14,8 @@ export interface MobileSettings {
   webdavUsername: string;
   webdavPassword: string;
   webdavAutoBackup: boolean;
+  webdavLastKnownBackup: string;
+  webdavLastKnownBackupAt: number;
 }
 
 const DEFAULT_SETTINGS: MobileSettings = {
@@ -26,6 +28,8 @@ const DEFAULT_SETTINGS: MobileSettings = {
   webdavUsername: '',
   webdavPassword: '',
   webdavAutoBackup: false,
+  webdavLastKnownBackup: '',
+  webdavLastKnownBackupAt: 0,
 };
 
 export async function loadSettings(): Promise<MobileSettings> {
@@ -41,12 +45,17 @@ export async function loadSettings(): Promise<MobileSettings> {
     webdavUsername: typeof value?.webdavUsername === 'string' ? value.webdavUsername : '',
     webdavPassword: typeof value?.webdavPassword === 'string' ? value.webdavPassword : '',
     webdavAutoBackup: value?.webdavAutoBackup === true,
+    webdavLastKnownBackup: typeof value?.webdavLastKnownBackup === 'string' ? value.webdavLastKnownBackup : '',
+    webdavLastKnownBackupAt: typeof value?.webdavLastKnownBackupAt === 'number' && Number.isFinite(value.webdavLastKnownBackupAt)
+      ? value.webdavLastKnownBackupAt
+      : 0,
   };
 }
 
 export async function saveSettings(settings: MobileSettings): Promise<void> {
   const store = await load('o2fa-settings.json', { autoSave: true, defaults: {} });
   await store.set('settings', settings);
+  await store.save();
 }
 
 export { DEFAULT_SETTINGS };

@@ -115,6 +115,7 @@ const availableUpdate = ref<AvailableUpdate>();
 const restoreBackup = ref<RemoteBackupFile>();
 const deleteBackup = ref<RemoteBackupFile>();
 const restorePassword = ref('');
+const automaticBackupPrompt = ref(false);
 const showPlaintextWarning = ref(false);
 const showAbout = ref(false);
 const exportQr = ref('');
@@ -204,6 +205,7 @@ async function initialize() {
       phase.value = 'ready';
       view.value = 'list';
       resetNavigation();
+      void checkRemoteBackupUpdate();
       return;
     }
   }
@@ -216,10 +218,11 @@ function resetNavigation() {
   navigationReady = true;
 }
 
-function closeOverlays() {
+async function closeOverlays() {
   deleting.value = undefined;
   pendingImport.value = [];
   if (!backupBusy.value) {
+    await dismissAutomaticBackupPrompt();
     restoreBackup.value = undefined;
     deleteBackup.value = undefined;
     restorePassword.value = '';
@@ -231,8 +234,9 @@ function closeOverlays() {
   exportQr.value = '';
 }
 
-function closeRestoreBackup() {
+async function closeRestoreBackup() {
   if (backupBusy.value) return;
+  await dismissAutomaticBackupPrompt();
   restoreBackup.value = undefined;
   restorePassword.value = '';
 }
@@ -363,6 +367,7 @@ async function submitAuth() {
     phase.value = 'ready';
     view.value = 'list';
     resetNavigation();
+    void checkRemoteBackupUpdate();
   } catch (error) {
     notify(error instanceof Error && error.message === 'password-too-short' ? tr('passwordShort') : tr('invalidPassword'), true);
   } finally {
@@ -380,6 +385,7 @@ async function unlockWithBiometrics() {
     phase.value = 'ready';
     view.value = 'list';
     resetNavigation();
+    void checkRemoteBackupUpdate();
   } catch {
     notify(tr('bioFailed'), true);
   } finally {
@@ -537,6 +543,46 @@ async function saveCloudSettings() {
   notify(tr('saved'));
 }
 
+async function rememberRemoteBackup(name: string, createdAt: number) {
+  if (settings.value.webdavLastKnownBackup === name && settings.value.webdavLastKnownBackupAt >= createdAt) return;
+  settings.value = {
+    ...settings.value,
+    webdavLastKnownBackup: name,
+    webdavLastKnownBackupAt: Math.max(settings.value.webdavLastKnownBackupAt, createdAt),
+  };
+  await saveSettings(settings.value);
+}
+
+async function dismissAutomaticBackupPrompt() {
+  if (!automaticBackupPrompt.value || !restoreBackup.value) return;
+  const backup = restoreBackup.value;
+  automaticBackupPrompt.value = false;
+  await rememberRemoteBackup(backup.name, backup.createdAt);
+}
+
+function openRestoreBackup(backup: RemoteBackupFile) {
+  automaticBackupPrompt.value = false;
+  restoreBackup.value = backup;
+  restorePassword.value = '';
+}
+
+async function checkRemoteBackupUpdate() {
+  if (!webdavConfig.value.url || !/^https?:\/\//i.test(webdavConfig.value.url) || backupBusy.value) return;
+  try {
+    const backups = await listWebDavBackupFiles(webdavConfig.value);
+    const latest = backups[0];
+    if (!latest
+      || latest.name === settings.value.webdavLastKnownBackup
+      || latest.createdAt <= settings.value.webdavLastKnownBackupAt) return;
+    remoteBackups.value = backups;
+    restoreBackup.value = latest;
+    restorePassword.value = '';
+    automaticBackupPrompt.value = true;
+  } catch (error) {
+    console.info(APP_LOG_PREFIX, 'Startup WebDAV synchronization check skipped', logError(error));
+  }
+}
+
 async function saveAutoBackupSetting() {
   settings.value = { ...settings.value };
   await saveSettings(settings.value);
@@ -580,7 +626,8 @@ async function runAutoBackup() {
   autoBackupRunning = true;
   try {
     const createdAt = Date.now();
-    await uploadWebDavBackupFile(config, backupVersionFileName(createdAt), await exportEncryptedVault(createdAt));
+    const uploaded = await uploadWebDavBackupFile(config, backupVersionFileName(createdAt), await exportEncryptedVault(createdAt));
+    await rememberRemoteBackup(uploaded.name, uploaded.createdAt);
     console.info(APP_LOG_PREFIX, 'Automatic WebDAV backup completed', {
       target: logUrl(config.url),
       folder: config.folder,
@@ -672,7 +719,8 @@ async function backupNow() {
   try {
     await saveCloudSettings();
     const createdAt = Date.now();
-    await uploadWebDavBackupFile(webdavConfig.value, backupVersionFileName(createdAt), await exportEncryptedVault(createdAt));
+    const uploaded = await uploadWebDavBackupFile(webdavConfig.value, backupVersionFileName(createdAt), await exportEncryptedVault(createdAt));
+    await rememberRemoteBackup(uploaded.name, uploaded.createdAt);
     remoteBackups.value = await listWebDavBackupFiles(webdavConfig.value);
     notify(tr('backupComplete'));
   } catch (error) {
@@ -689,6 +737,8 @@ async function confirmRestoreBackup() {
   try {
     const contents = await downloadWebDavBackupFile(webdavConfig.value, restoreBackup.value.name);
     await setLoadedAccounts(await importEncryptedVault(contents, restorePassword.value));
+    await rememberRemoteBackup(restoreBackup.value.name, restoreBackup.value.createdAt);
+    automaticBackupPrompt.value = false;
     await setRememberedUnlock(settings.value.lockMode === 'never');
     restoreBackup.value = undefined;
     restorePassword.value = '';
@@ -707,6 +757,7 @@ async function confirmDeleteBackup() {
   try {
     await deleteWebDavBackupFile(webdavConfig.value, deleteBackup.value.name);
     remoteBackups.value = remoteBackups.value.filter((item) => item.name !== deleteBackup.value?.name);
+    if (remoteBackups.value[0]) await rememberRemoteBackup(remoteBackups.value[0].name, remoteBackups.value[0].createdAt);
     deleteBackup.value = undefined;
     notify(tr('backupDeleted'));
   } catch (error) {
@@ -846,7 +897,7 @@ onBeforeUnmount(() => {
           <label>{{ tr('digits') }}<select v-model.number="form.digits"><option :value="6">6</option><option :value="8">8</option></select></label>
           <label v-if="form.type === 'totp'">{{ tr('period') }}<input v-model.number="form.period" type="number" min="5" max="300" /></label>
           <label v-else>{{ tr('counter') }}<input v-model.number="form.counter" type="number" min="0" max="9007199254740991" /></label>
-          <label class="full">{{ tr('notes') }}<input v-model="form.notes" /></label>
+          <label class="full">{{ tr('notes') }}<textarea v-model="form.notes" rows="3"></textarea></label>
           <div class="form-actions full">
             <button v-if="editingId" type="button" class="danger" @click="deleting = accounts.find(item => item.id === editingId)"><Trash2 :size="17" />{{ tr('delete') }}</button>
             <span />
@@ -891,7 +942,7 @@ onBeforeUnmount(() => {
             <div v-if="remoteBackups.length" class="backup-list">
               <article v-for="backup in remoteBackups" :key="backup.id" class="backup-row">
                 <div><strong>{{ formatBackupDate(backup.createdAt) }}</strong><small v-if="backup.size">{{ Math.ceil(backup.size / 1024) }} KB</small></div>
-                <button type="button" class="icon-button" :aria-label="tr('restoreBackup')" @click="restoreBackup = backup"><Download :size="18" /></button>
+                <button type="button" class="icon-button" :aria-label="tr('restoreBackup')" @click="openRestoreBackup(backup)"><Download :size="18" /></button>
                 <button type="button" class="icon-button danger-icon" :aria-label="tr('deleteBackup')" @click="deleteBackup = backup"><Trash2 :size="18" /></button>
               </article>
             </div>
