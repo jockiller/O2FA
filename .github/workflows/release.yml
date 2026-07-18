@@ -40,6 +40,14 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/src-tauri
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
@@ -97,7 +105,20 @@ jobs:
           } > "$APP_DIR/keystore.properties"
 
       - name: Build signed Android APK
-        run: pnpm mobile:build:android
+        shell: bash
+        run: |
+          set -o pipefail
+          BUILD_LOG="$RUNNER_TEMP/android-build.log"
+          if pnpm mobile:build:android 2>&1 | tee "$BUILD_LOG"; then
+            exit 0
+          fi
+          DETAILS="$(tail -120 "$BUILD_LOG" \
+            | sed -E 's/(storePassword|keyPassword)=.*/\1=[redacted]/' \
+            | sed 's/%/%25/g' \
+            | tr -d '\r' \
+            | awk '{ printf "%s%%0A", $0 }')"
+          printf '::error title=Android release build failed::%s\n' "$DETAILS"
+          exit 1
 
       - name: Collect release files
         shell: bash
