@@ -94,7 +94,7 @@ export const messages = {
   'export.title': 'QRコードをエクスポート',
   'export.warning': 'この標準 OTP QR コードは、ほかの認証アプリでも読み取れます。完全な 2FA シークレットが含まれるため、保存や共有はしないでください。',
   'export.qrAlt': '現在のアカウントのシークレットを含む OTP QR コード',
-  'export.dataTitle': 'データのエクスポート',
+  'export.dataTitle': '2FA データのエクスポート',
   'export.dataDescription': 'アカウントを別の認証システムに移動するか、プレーンテキスト ファイルとして保存します。',
   'export.fileButton': '平文ファイルをエクスポートする',
   'export.allQrButton': 'ユニバーサルQRコード',

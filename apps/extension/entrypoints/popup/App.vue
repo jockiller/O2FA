@@ -80,18 +80,16 @@ import {
 } from '../../lib/vault';
 
 type Phase = 'boot' | 'setup' | 'locked' | 'ready';
-type View = 'list' | 'account' | 'bulk' | 'trash' | 'settings';
-type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete' | 'generator';
-type NavigationDirection = 'forward' | 'backward';
+type View = 'list' | 'account' | 'bulk' | 'trash';
+type PrimaryTab = 'vault' | 'generator' | 'settings';
+type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete';
 const POPUP_STATE_KEY = 'o2fa.popupState';
 const standaloneImageImport = new URLSearchParams(window.location.search).get('mode') === 'image-import';
-const VIEW_DEPTH: Record<View, number> = { list: 0, account: 1, bulk: 2, trash: 1, settings: 1 };
 
 const phase = ref<Phase>('boot');
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
 const view = ref<View>('list');
-const navigationDirection = ref<NavigationDirection>('forward');
-const pageTransitionsReady = ref(false);
+const primaryTab = ref<PrimaryTab>('vault');
 const modal = ref<Modal>('none');
 const editingId = ref<string>();
 const busy = ref(false);
@@ -115,6 +113,7 @@ const pendingWarnings = ref<string[]>([]);
 const pendingKeyword = ref('');
 const passwordVisible = ref(false);
 const generatorMode = ref<'username' | 'password'>('password');
+const generatorTarget = ref<'standalone' | 'username' | 'password'>('standalone');
 const passwordGeneratorType = ref<'password' | 'passphrase'>('password');
 const generatedValue = ref('');
 const generatorError = ref('');
@@ -181,6 +180,9 @@ const usernameOptions = reactive<UsernameGeneratorOptions>({ ...DEFAULT_USERNAME
 
 interface PopupSessionState {
   view: View;
+  primaryTab?: PrimaryTab;
+  generatorTarget?: 'standalone' | 'username' | 'password';
+  generatorMode?: 'username' | 'password';
   editingId?: string;
   search: string;
   addForm?: typeof addForm;
@@ -195,7 +197,6 @@ const page = computed(() => parsePageUrl(activeTabUrl.value));
 const locale = computed(() => resolveLocale(settings.value.language, browser.i18n.getUILanguage()));
 const tr = (key: TranslationKey, params?: TranslationParams) => translate(locale.value, key, params);
 const extensionVersion = browser.runtime.getManifest().version;
-const pageTransitionName = computed(() => pageTransitionsReady.value ? `page-${navigationDirection.value}` : 'page-initial');
 const editingAccount = computed(() => accounts.value.find((account) => account.id === editingId.value));
 const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
 const otpAccounts = computed(() => activeAccounts.value.filter(isOtpAccount));
@@ -255,7 +256,6 @@ async function initialize() {
     notify(localizedError(error, 'toast.initFailed'), 'error');
   } finally {
     await nextTick();
-    pageTransitionsReady.value = true;
     requestStandaloneImagePicker();
   }
 }
@@ -264,8 +264,11 @@ async function persistPopupState(): Promise<void> {
   if (!popupStateReady || phase.value !== 'ready') return;
   const state: PopupSessionState = {
     view: view.value,
+    primaryTab: primaryTab.value,
+    generatorTarget: generatorTarget.value,
+    generatorMode: generatorMode.value,
     search: search.value,
-    ...(view.value === 'account' ? {
+    ...(view.value === 'account' || generatorTarget.value !== 'standalone' ? {
       ...(editingId.value ? { editingId: editingId.value } : {}),
       addForm: { ...addForm },
     } : {}),
@@ -274,7 +277,7 @@ async function persistPopupState(): Promise<void> {
       pendingWarnings: pendingWarnings.value,
       pendingKeyword: pendingKeyword.value,
     } : {}),
-    ...(view.value === 'settings' ? {
+    ...(primaryTab.value === 'settings' ? {
       webDavForm: { ...webDavForm },
       backupManagerOpen: backupManagerOpen.value,
     } : {}),
@@ -287,6 +290,15 @@ async function restorePopupState(): Promise<void> {
   const state = stored[POPUP_STATE_KEY] as Partial<PopupSessionState> | undefined;
   if (!state || typeof state !== 'object') return;
   if (typeof state.search === 'string') search.value = state.search;
+  if (state.primaryTab === 'vault' || state.primaryTab === 'generator' || state.primaryTab === 'settings') primaryTab.value = state.primaryTab;
+  if (state.generatorMode === 'username' || state.generatorMode === 'password') generatorMode.value = state.generatorMode;
+  if ((state.generatorTarget === 'username' || state.generatorTarget === 'password') && state.addForm && typeof state.addForm === 'object') {
+    generatorTarget.value = state.generatorTarget;
+    Object.assign(addForm, state.addForm);
+    editingId.value = typeof state.editingId === 'string' && accounts.value.some((account) => account.id === state.editingId)
+      ? state.editingId
+      : undefined;
+  }
 
   if (state.view === 'account' && state.addForm && typeof state.addForm === 'object') {
     const editId = typeof state.editingId === 'string' && accounts.value.some((account) => account.id === state.editingId)
@@ -300,7 +312,7 @@ async function restorePopupState(): Promise<void> {
     pendingWarnings.value = Array.isArray(state.pendingWarnings) ? state.pendingWarnings : [];
     pendingKeyword.value = typeof state.pendingKeyword === 'string' ? state.pendingKeyword : '';
     view.value = 'bulk';
-  } else if (state.view === 'settings') {
+  } else if (primaryTab.value === 'settings') {
     await openSettings();
     if (state.webDavForm && typeof state.webDavForm === 'object') Object.assign(webDavForm, state.webDavForm);
     if (state.backupManagerOpen) {
@@ -309,6 +321,8 @@ async function restorePopupState(): Promise<void> {
     }
   } else if (state.view === 'trash') {
     view.value = 'trash';
+  } else if (primaryTab.value === 'generator') {
+    regenerateCredential();
   }
 }
 
@@ -397,6 +411,7 @@ async function lock() {
   accounts.value = [];
   codes.value = {};
   view.value = 'list';
+  primaryTab.value = 'vault';
   phase.value = 'locked';
 }
 
@@ -490,23 +505,31 @@ function regenerateCredential() {
 
 function openCredentialGenerator(mode: 'username' | 'password') {
   generatorMode.value = mode;
-  modal.value = 'generator';
+  generatorTarget.value = mode;
+  primaryTab.value = 'generator';
+  view.value = 'list';
   regenerateCredential();
 }
 
 function selectGeneratorMode(mode: 'username' | 'password') {
   generatorMode.value = mode;
+  if (generatorTarget.value !== 'standalone') generatorTarget.value = mode;
   regenerateCredential();
 }
 
 function applyGeneratedCredential() {
   if (!generatedValue.value) return;
-  if (generatorMode.value === 'username') addForm.account = generatedValue.value;
-  else {
+  const target = generatorTarget.value;
+  if (target === 'username') addForm.account = generatedValue.value;
+  else if (target === 'password') {
     addForm.password = generatedValue.value;
     passwordVisible.value = true;
   }
-  void closeModal();
+  if (target !== 'standalone') {
+    generatorTarget.value = 'standalone';
+    primaryTab.value = 'vault';
+    view.value = 'account';
+  }
 }
 
 async function copyGeneratedCredential() {
@@ -876,7 +899,8 @@ function trashExpiryLabel(account: VaultAccount): string {
 
 async function openSettings() {
   settings.value = await loadSettings();
-  view.value = 'settings';
+  primaryTab.value = 'settings';
+  view.value = 'list';
   try {
     const response = await browser.runtime.sendMessage({ type: 'backup:config:get' }) as BackupResponse;
     backupConfigLocked.value = Boolean(response.locked);
@@ -887,6 +911,18 @@ async function openSettings() {
   } catch {
     backupConnected.value = false;
   }
+}
+
+function openGeneratorTab() {
+  primaryTab.value = 'generator';
+  view.value = 'list';
+  regenerateCredential();
+}
+
+function openVaultTab() {
+  primaryTab.value = 'vault';
+  view.value = generatorTarget.value === 'standalone' ? 'list' : 'account';
+  generatorTarget.value = 'standalone';
 }
 
 async function checkRemoteBackupUpdate() {
@@ -1109,6 +1145,7 @@ function goToList() {
   stopCamera();
   modal.value = 'none';
   view.value = 'list';
+  primaryTab.value = 'vault';
   backupManagerOpen.value = false;
   restorePassword.value = '';
   backupVersions.value = [];
@@ -1121,6 +1158,7 @@ function goToList() {
   pendingWarnings.value = [];
   pendingKeyword.value = '';
   deletingAccount.value = undefined;
+  generatorTarget.value = 'standalone';
 }
 
 watch(tick, async () => {
@@ -1128,13 +1166,10 @@ watch(tick, async () => {
   await refreshCodes(tick.value);
 });
 
-watch(view, (next, previous) => {
-  navigationDirection.value = VIEW_DEPTH[next] > VIEW_DEPTH[previous] ? 'forward' : 'backward';
-});
-
 watch(
   () => ({
     view: view.value,
+    primaryTab: primaryTab.value,
     editingId: editingId.value,
     search: search.value,
     addForm: { ...addForm },
@@ -1163,15 +1198,14 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="shell">
-    <Transition :name="pageTransitionName">
     <section v-if="phase === 'boot'" key="boot" class="center-state">
       <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
       <p>{{ tr('boot.openingVault') }}</p>
     </section>
 
-    <section v-else-if="view === 'settings'" key="settings" class="page-view settings-view">
+    <section v-else-if="primaryTab === 'settings'" key="settings" class="tab-view settings-view" :class="{ 'without-tabs': phase !== 'ready' }">
       <header class="page-header">
-        <button class="icon-button" :aria-label="tr('common.back')" @click="goToList"><ChevronLeft :size="19" /></button>
+        <button v-if="phase !== 'ready'" class="icon-button" :aria-label="tr('common.back')" @click="openVaultTab"><ChevronLeft :size="19" /></button>
         <div class="page-header-copy"><h2>{{ tr('settings.title') }}</h2><p>{{ tr('settings.description') }}</p></div>
       </header>
       <div class="settings-content">
@@ -1233,7 +1267,6 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else-if="phase === 'setup' || phase === 'locked'" key="auth" class="auth-view">
-      <button class="icon-button auth-settings" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="18" /></button>
       <div class="brand-lockup">
         <div class="brand-mark"><img src="/icons/icon-48.png" alt="" /></div>
         <div><h1>O2FA</h1><p>{{ tr('brand.slogan') }}</p></div>
@@ -1344,11 +1377,50 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
+    <section v-else-if="primaryTab === 'generator'" key="generator" class="tab-view generator-view">
+      <header class="page-header"><div class="page-header-copy"><h2>{{ tr('generator.title') }}</h2><p>{{ tr('generator.description') }}</p></div></header>
+      <div class="generator-tab-content">
+        <div class="generator-tabs" role="tablist">
+          <button type="button" :class="{ active: generatorMode === 'username' }" @click="selectGeneratorMode('username')">{{ tr('generator.username') }}</button>
+          <button type="button" :class="{ active: generatorMode === 'password' }" @click="selectGeneratorMode('password')">{{ tr('generator.password') }}</button>
+        </div>
+        <div class="generator-result">
+          <code>{{ generatedValue || tr('generator.invalidSettings') }}</code>
+          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.regenerate')" :aria-label="tr('generator.regenerate')" @click="regenerateCredential"><RefreshCw :size="16" /></button>
+          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.copy')" :aria-label="tr('generator.copy')" @click="copyGeneratedCredential"><Clipboard :size="16" /></button>
+        </div>
+        <p v-if="generatorError" class="generator-error">{{ generatorError }}</p>
+        <div v-if="generatorMode === 'username'" class="generator-settings">
+          <label class="check-setting"><input v-model="usernameOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
+          <label class="check-setting"><input v-model="usernameOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
+        </div>
+        <div v-else class="generator-settings">
+          <label class="full">{{ tr('generator.passwordType') }}<select v-model="passwordGeneratorType" @change="regenerateCredential"><option value="password">{{ tr('generator.randomPassword') }}</option><option value="passphrase">{{ tr('generator.passphrase') }}</option></select></label>
+          <template v-if="passwordGeneratorType === 'password'">
+            <label>{{ tr('account.passwordLength') }}<input v-model.number="passwordOptions.length" type="number" min="8" max="128" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.minNumbers') }}<input v-model.number="passwordOptions.minNumbers" type="number" min="0" max="9" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.minSpecial') }}<input v-model.number="passwordOptions.minSpecial" type="number" min="0" max="9" @input="regenerateCredential" /></label>
+            <label class="check-setting"><input v-model="passwordOptions.uppercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.uppercase') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.lowercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.lowercase') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.numbers" type="checkbox" @change="regenerateCredential" />{{ tr('account.numbers') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.special" type="checkbox" @change="regenerateCredential" />{{ tr('account.special') }}</label>
+            <label class="check-setting"><input v-model="passwordOptions.avoidAmbiguous" type="checkbox" @change="regenerateCredential" />{{ tr('account.avoidAmbiguous') }}</label>
+          </template>
+          <template v-else>
+            <label>{{ tr('generator.wordCount') }}<input v-model.number="passphraseOptions.words" type="number" min="3" max="20" @input="regenerateCredential" /></label>
+            <label>{{ tr('generator.separator') }}<input v-model="passphraseOptions.separator" maxlength="10" @input="regenerateCredential" /></label>
+            <label class="check-setting"><input v-model="passphraseOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
+            <label class="check-setting"><input v-model="passphraseOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
+          </template>
+        </div>
+        <button class="primary generator-primary-action" :disabled="!generatedValue || (generatorMode === 'password' && !passwordCharacterTypesSelected)" @click="generatorTarget === 'standalone' ? copyGeneratedCredential() : applyGeneratedCredential()"><Clipboard v-if="generatorTarget === 'standalone'" :size="15" /><Check v-else :size="15" />{{ tr(generatorTarget === 'standalone' ? 'generator.copy' : 'generator.use') }}</button>
+      </div>
+    </section>
+
     <section v-else key="list" class="main-view">
         <header class="topbar">
           <button class="brand-mini" type="button" :title="tr('about.title')" :aria-label="tr('about.title')" @click="openAbout"><img src="/icons/icon-32.png" alt="" /><strong>O2FA</strong></button>
           <div class="top-actions">
-            <button class="icon-button" :title="tr('nav.openSettings')" :aria-label="tr('nav.openSettings')" @click="openSettings"><Settings :size="17" /></button>
             <button class="icon-button" :title="tr('nav.openTrashWithCount', { count: trashedAccounts.length })" :aria-label="tr('nav.openTrash')" @click="view = 'trash'"><Trash2 :size="17" /></button>
             <button class="icon-button" :title="tr('nav.lock')" :aria-label="tr('nav.lock')" @click="lock"><Lock :size="17" /></button>
             <button class="icon-button dark" :title="tr('nav.addAccount')" :aria-label="tr('nav.addAccount')" @click="openAdd"><Plus :size="18" /></button>
@@ -1397,7 +1469,12 @@ onBeforeUnmount(() => {
           <button v-if="!activeAccounts.length" class="primary" @click="openAdd"><Plus :size="17" />{{ tr('nav.addAccount') }}</button>
         </section>
     </section>
-    </Transition>
+
+    <nav v-if="phase === 'ready' && view === 'list'" class="primary-tabs" :aria-label="tr('nav.primary')">
+      <button type="button" :class="{ active: primaryTab === 'vault' }" @click="openVaultTab"><KeyRound :size="18" /><span>{{ tr('nav.vault') }}</span></button>
+      <button type="button" :class="{ active: primaryTab === 'generator' }" @click="openGeneratorTab"><Dices :size="18" /><span>{{ tr('nav.generator') }}</span></button>
+      <button type="button" :class="{ active: primaryTab === 'settings' }" @click="openSettings"><Settings :size="18" /><span>{{ tr('nav.settings') }}</span></button>
+    </nav>
 
     <Transition name="toast">
       <div v-if="message" class="toast" :class="messageKind"><Check v-if="messageKind === 'ok'" :size="16" /><X v-else :size="16" />{{ message }}</div>
@@ -1460,43 +1537,6 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-else-if="modal === 'generator'" class="modal-panel generator-panel" aria-modal="true" role="dialog">
-        <header class="modal-header"><div><h2>{{ tr('generator.title') }}</h2><p>{{ tr('generator.description') }}</p></div><button class="icon-button" :aria-label="tr('common.close')" @click="closeModal"><X :size="18" /></button></header>
-        <div class="generator-tabs" role="tablist">
-          <button type="button" :class="{ active: generatorMode === 'username' }" @click="selectGeneratorMode('username')">{{ tr('generator.username') }}</button>
-          <button type="button" :class="{ active: generatorMode === 'password' }" @click="selectGeneratorMode('password')">{{ tr('generator.password') }}</button>
-        </div>
-        <div class="generator-result">
-          <code>{{ generatedValue || tr('generator.invalidSettings') }}</code>
-          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.regenerate')" :aria-label="tr('generator.regenerate')" @click="regenerateCredential"><RefreshCw :size="16" /></button>
-          <button class="icon-button" :disabled="!generatedValue" :title="tr('generator.copy')" :aria-label="tr('generator.copy')" @click="copyGeneratedCredential"><Clipboard :size="16" /></button>
-        </div>
-        <p v-if="generatorError" class="generator-error">{{ generatorError }}</p>
-        <div v-if="generatorMode === 'username'" class="generator-settings">
-          <label class="check-setting"><input v-model="usernameOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
-          <label class="check-setting"><input v-model="usernameOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
-        </div>
-        <div v-else class="generator-settings">
-          <label class="full">{{ tr('generator.passwordType') }}<select v-model="passwordGeneratorType" @change="regenerateCredential"><option value="password">{{ tr('generator.randomPassword') }}</option><option value="passphrase">{{ tr('generator.passphrase') }}</option></select></label>
-          <template v-if="passwordGeneratorType === 'password'">
-            <label>{{ tr('account.passwordLength') }}<input v-model.number="passwordOptions.length" type="number" min="8" max="128" @input="regenerateCredential" /></label>
-            <label>{{ tr('generator.minNumbers') }}<input v-model.number="passwordOptions.minNumbers" type="number" min="0" max="9" @input="regenerateCredential" /></label>
-            <label>{{ tr('generator.minSpecial') }}<input v-model.number="passwordOptions.minSpecial" type="number" min="0" max="9" @input="regenerateCredential" /></label>
-            <label class="check-setting"><input v-model="passwordOptions.uppercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.uppercase') }}</label>
-            <label class="check-setting"><input v-model="passwordOptions.lowercase" type="checkbox" @change="regenerateCredential" />{{ tr('account.lowercase') }}</label>
-            <label class="check-setting"><input v-model="passwordOptions.numbers" type="checkbox" @change="regenerateCredential" />{{ tr('account.numbers') }}</label>
-            <label class="check-setting"><input v-model="passwordOptions.special" type="checkbox" @change="regenerateCredential" />{{ tr('account.special') }}</label>
-            <label class="check-setting"><input v-model="passwordOptions.avoidAmbiguous" type="checkbox" @change="regenerateCredential" />{{ tr('account.avoidAmbiguous') }}</label>
-          </template>
-          <template v-else>
-            <label>{{ tr('generator.wordCount') }}<input v-model.number="passphraseOptions.words" type="number" min="3" max="20" @input="regenerateCredential" /></label>
-            <label>{{ tr('generator.separator') }}<input v-model="passphraseOptions.separator" maxlength="10" @input="regenerateCredential" /></label>
-            <label class="check-setting"><input v-model="passphraseOptions.capitalize" type="checkbox" @change="regenerateCredential" />{{ tr('generator.capitalize') }}</label>
-            <label class="check-setting"><input v-model="passphraseOptions.includeNumber" type="checkbox" @change="regenerateCredential" />{{ tr('generator.includeNumber') }}</label>
-          </template>
-        </div>
-        <div class="modal-actions"><button class="secondary" @click="closeModal">{{ tr('common.cancel') }}</button><button class="primary" :disabled="!generatedValue || (generatorMode === 'password' && !passwordCharacterTypesSelected)" @click="applyGeneratedCredential"><Check :size="15" />{{ tr('generator.use') }}</button></div>
-      </section>
     </div>
   </main>
 </template>

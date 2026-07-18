@@ -94,7 +94,7 @@ export const messages = {
   'export.title': 'QR 코드 내보내기',
   'export.warning': '이 표준 OTP QR 코드는 다른 인증 앱에서도 스캔할 수 있습니다. 전체 2FA 비밀 키가 포함되어 있으므로 저장하거나 공유하지 마십시오.',
   'export.qrAlt': '현재 계정 비밀 키가 포함된 OTP QR 코드',
-  'export.dataTitle': '데이터 내보내기',
+  'export.dataTitle': '2FA 데이터 내보내기',
   'export.dataDescription': '계정을 다른 인증자로 이동하거나 일반 텍스트 파일로 저장하세요.',
   'export.fileButton': '일반 텍스트 파일 내보내기',
   'export.allQrButton': '범용 QR 코드',

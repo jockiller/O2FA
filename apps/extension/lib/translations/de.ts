@@ -94,7 +94,7 @@ export const messages = {
   'export.title': 'QR-Code exportieren',
   'export.warning': 'Dieser Standard-OTP-QR-Code kann von anderen Authentifikatoren gescannt werden. Es enthält das vollständige 2FA-Geheimnis. Erfassen oder teilen Sie es nicht.',
   'export.qrAlt': 'OTP-QR-Code, der das aktuelle Kontogeheimnis enthält',
-  'export.dataTitle': 'Daten exportieren',
+  'export.dataTitle': '2FA-Daten exportieren',
   'export.dataDescription': 'Verschieben Sie Konten zu einem anderen Authentifikator oder speichern Sie sie als Klartextdatei.',
   'export.fileButton': 'Klartextdatei exportieren',
   'export.allQrButton': 'Universeller QR-Code',
