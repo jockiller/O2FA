@@ -132,6 +132,11 @@ object O2faSecureStore {
   }
 
   @JvmStatic
+  fun cancelAutofill(context: Context, requestId: String) {
+    O2faAutofillBridge.cancel(context, requestId)
+  }
+
+  @JvmStatic
   fun saveDownload(context: Context, fileName: String, contents: String): String? {
     require(fileName.isNotBlank() && !fileName.contains('/') && !fileName.contains('\\'))
     val bytes = contents.toByteArray(StandardCharsets.UTF_8)

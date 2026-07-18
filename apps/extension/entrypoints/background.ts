@@ -230,10 +230,10 @@ async function handleInlineAutofillMessage(
         : account)
       : [...accounts, {
         id: crypto.randomUUID(),
-        type: 'login',
         issuer: pending.service,
         account: message.username.trim(),
         password: message.password,
+        otpUri: '',
         customFields: [],
         notes: '',
         keywords: [suggestedKeyword(pending.page)].filter(Boolean),
@@ -254,7 +254,7 @@ async function handleInlineAutofillMessage(
   if (message.type === 'autofill:inline:list') {
     const usable = matching.filter(({ account }) => message.fieldKind === 'otp'
       ? isOtpAccount(account)
-      : account.type === 'login' || Boolean(account.password));
+      : Boolean(account.password));
     return {
       ok: true,
       status: 'ready',
@@ -278,7 +278,7 @@ async function handleInlineAutofillMessage(
     }
     return { ok: true, status: 'otp', code };
   }
-  if (selected.type !== 'login' && !selected.password) return { ok: false, error: 'not_allowed' };
+  if (!selected.password) return { ok: false, error: 'not_allowed' };
   if (tabId !== undefined) {
     recentSelections.set(tabId, {
       page,

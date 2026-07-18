@@ -1,6 +1,6 @@
-import { toOtpAuthUri } from './otpauth';
-import { isHotp, isOtpAccount } from './account';
-import type { AccountCustomField, ImportedAccountMetadata, JsonValue, OtpAccount, VaultAccount } from './types';
+import { parseOtpAuthUri } from './otpauth';
+import { isOtpAccount } from './account';
+import type { AccountCustomField, ImportedAccountMetadata, JsonValue, OtpAlgorithm, VaultAccount } from './types';
 
 interface PlaintextExportAccountBase {
   issuer: string;
@@ -16,8 +16,8 @@ interface PlaintextExportAccountBase {
 
 export type PlaintextExportAccount = PlaintextExportAccountBase & (
   | { type: 'login' }
-  | { type: 'totp'; secret: string; algorithm: OtpAccount['algorithm']; digits: OtpAccount['digits']; period: number }
-  | { type: 'hotp'; secret: string; algorithm: OtpAccount['algorithm']; digits: OtpAccount['digits']; counter: number }
+  | { type: 'totp'; secret: string; algorithm: OtpAlgorithm; digits: 6 | 8; period: number }
+  | { type: 'hotp'; secret: string; algorithm: OtpAlgorithm; digits: 6 | 8; counter: number }
 );
 
 export interface PlaintextExport {
@@ -25,6 +25,14 @@ export interface PlaintextExport {
   version: 1;
   exportedAt: string;
   accounts: PlaintextExportAccount[];
+}
+
+function cloneJsonValue(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(cloneJsonValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]));
+  }
+  return value;
 }
 
 export function buildPlaintextExport(accounts: VaultAccount[], now = Date.now()): PlaintextExport {
@@ -38,16 +46,19 @@ export function buildPlaintextExport(accounts: VaultAccount[], now = Date.now())
         account: account.account,
         password: account.password ?? '',
         customFields: (account.customFields ?? []).map((field) => ({ ...field })),
-        passkeys: (account.passkeys ?? []).map((passkey) => structuredClone(passkey)),
-        ...(account.importMetadata ? { importMetadata: structuredClone(account.importMetadata) } : {}),
+        passkeys: (account.passkeys ?? []).map((passkey) => cloneJsonValue(passkey) as { [key: string]: JsonValue }),
+        ...(account.importMetadata ? {
+          importMetadata: cloneJsonValue(account.importMetadata as unknown as JsonValue) as unknown as ImportedAccountMetadata,
+        } : {}),
         notes: account.notes,
         keywords: [...account.keywords],
       };
       if (!isOtpAccount(account)) return { ...common, type: 'login' };
-      const otp = { secret: account.secret, algorithm: account.algorithm, digits: account.digits, otpauthUri: toOtpAuthUri(account) };
-      return isHotp(account)
-        ? { ...common, ...otp, type: 'hotp', counter: account.counter }
-        : { ...common, ...otp, type: 'totp', period: account.period };
+      const parsed = parseOtpAuthUri(account.otpUri);
+      const otp = { secret: parsed.secret, algorithm: parsed.algorithm, digits: parsed.digits, otpauthUri: account.otpUri };
+      return parsed.type === 'hotp'
+        ? { ...common, ...otp, type: 'hotp', counter: parsed.counter }
+        : { ...common, ...otp, type: 'totp', period: parsed.period };
     }),
   };
 }

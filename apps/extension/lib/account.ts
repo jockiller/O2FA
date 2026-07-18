@@ -1,4 +1,5 @@
-import type { HotpAccount, ImportedAccountMetadata, JsonValue, OtpAccount, PasswordAccount, TotpAccount, VaultAccount } from './types';
+import type { HotpAccount, ImportedAccountMetadata, JsonValue, OtpAccount, TotpAccount, VaultAccount } from './types';
+import { createOtpAuthUri, parseOtpAuthUri } from './otpauth';
 
 const DEFAULT_PERIOD = 30;
 
@@ -17,15 +18,25 @@ function importedMetadata(value: unknown): ImportedAccountMetadata | undefined {
 }
 
 export function isHotp(account: VaultAccount): account is HotpAccount {
-  return account.type === 'hotp';
+  return otpType(account) === 'hotp';
 }
 
 export function isTotp(account: VaultAccount): account is TotpAccount {
-  return account.type === 'totp';
+  return otpType(account) === 'totp';
 }
 
 export function isOtpAccount(account: VaultAccount): account is OtpAccount {
-  return account.type === 'totp' || account.type === 'hotp';
+  return Boolean(account.otpUri);
+}
+
+export function otpType(account: VaultAccount): 'totp' | 'hotp' | undefined {
+  if (!account.otpUri) return undefined;
+  try {
+    const type = new URL(account.otpUri).hostname.toLowerCase();
+    return type === 'totp' || type === 'hotp' ? type : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function normalizeStoredAccounts(value: unknown): VaultAccount[] {
@@ -33,8 +44,9 @@ export function normalizeStoredAccounts(value: unknown): VaultAccount[] {
   return value.map((entry) => {
     if (!entry || typeof entry !== 'object') throw new Error('invalid-account');
     const account = entry as Record<string, unknown>;
+    const { type: legacyType, secret, algorithm, digits, period, counter, ...stored } = account;
     const common = {
-      ...account,
+      ...stored,
       password: typeof account.password === 'string' ? account.password : '',
       customFields: Array.isArray(account.customFields)
         ? account.customFields.flatMap((field) => {
@@ -55,22 +67,21 @@ export function normalizeStoredAccounts(value: unknown): VaultAccount[] {
         : [],
       importMetadata: importedMetadata(account.importMetadata),
     };
-    if (account.type === 'login') {
-      return { ...common, type: 'login' } as unknown as PasswordAccount;
+    let otpUri = typeof account.otpUri === 'string' ? account.otpUri.trim() : '';
+    const legacyOtpType = legacyType === 'hotp' ? 'hotp' : legacyType === 'totp' || (typeof secret === 'string' && secret) ? 'totp' : undefined;
+    if (!otpUri && legacyOtpType) {
+      const parsedCommon = {
+        issuer: String(account.issuer ?? ''),
+        account: String(account.account ?? ''),
+        secret: String(secret ?? ''),
+        algorithm: algorithm === 'SHA256' || algorithm === 'SHA512' ? algorithm : 'SHA1',
+        digits: digits === 8 ? 8 : 6,
+      } as const;
+      otpUri = createOtpAuthUri(legacyOtpType === 'hotp'
+        ? { ...parsedCommon, type: 'hotp', counter: Number.isSafeInteger(Number(counter)) && Number(counter) >= 0 ? Number(counter) : 0 }
+        : { ...parsedCommon, type: 'totp', period: Number.isInteger(Number(period)) && Number(period) >= 5 && Number(period) <= 300 ? Number(period) : DEFAULT_PERIOD });
     }
-    if (account.type === 'hotp') {
-      const counter = Number(account.counter);
-      return {
-        ...common,
-        type: 'hotp',
-        counter: Number.isSafeInteger(counter) && counter >= 0 ? counter : 0,
-      } as unknown as HotpAccount;
-    }
-    const period = Number(account.period);
-    return {
-      ...common,
-      type: 'totp',
-      period: Number.isInteger(period) && period >= 5 && period <= 300 ? period : DEFAULT_PERIOD,
-    } as unknown as TotpAccount;
+    if (otpUri) parseOtpAuthUri(otpUri);
+    return { ...common, otpUri } as unknown as VaultAccount;
   });
 }

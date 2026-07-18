@@ -7,11 +7,11 @@ import android.view.autofill.AutofillId
 import org.json.JSONObject
 import java.util.UUID
 
-/** Cross-process handoff between the Autofill authentication activity and the Tauri app. */
 object O2faAutofillBridge {
   private const val PREFERENCES = "o2fa-autofill-bridge-v1"
   private const val PENDING = "pending"
   private const val COMPLETION_PREFIX = "completion."
+  private const val CANCELLATION_PREFIX = "cancellation."
   private const val RETURN_PREFIX = "return."
 
   private fun preferences(context: Context) = context.getSharedPreferences(
@@ -41,8 +41,20 @@ object O2faAutofillBridge {
       put("accountId", accountId)
       put("associate", associate)
     }
-    preferences(context).edit().putString(COMPLETION_PREFIX + requestId, value.toString()).commit()
-    preferences(context).edit().putBoolean(RETURN_PREFIX + requestId, true).commit()
+    preferences(context).edit()
+      .putString(COMPLETION_PREFIX + requestId, value.toString())
+      .remove(CANCELLATION_PREFIX + requestId)
+      .putBoolean(RETURN_PREFIX + requestId, true)
+      .commit()
+  }
+
+  fun cancel(context: Context, requestId: String) {
+    preferences(context).edit()
+      .remove(PENDING)
+      .remove(COMPLETION_PREFIX + requestId)
+      .putBoolean(CANCELLATION_PREFIX + requestId, true)
+      .putBoolean(RETURN_PREFIX + requestId, true)
+      .commit()
   }
 
   fun completion(context: Context, requestId: String): JSONObject? =
@@ -52,6 +64,7 @@ object O2faAutofillBridge {
     preferences(context).edit()
       .remove(PENDING)
       .remove(COMPLETION_PREFIX + requestId)
+      .remove(CANCELLATION_PREFIX + requestId)
       .remove(RETURN_PREFIX + requestId)
       .commit()
   }
@@ -60,6 +73,18 @@ object O2faAutofillBridge {
     preferences(context).edit()
       .remove(PENDING)
       .remove(COMPLETION_PREFIX + requestId)
+      .remove(CANCELLATION_PREFIX + requestId)
+      .commit()
+  }
+
+  fun isCancelled(context: Context, requestId: String): Boolean =
+    preferences(context).getBoolean(CANCELLATION_PREFIX + requestId, false)
+
+  fun clearCancellation(context: Context, requestId: String) {
+    preferences(context).edit()
+      .remove(PENDING)
+      .remove(COMPLETION_PREFIX + requestId)
+      .remove(CANCELLATION_PREFIX + requestId)
       .commit()
   }
 

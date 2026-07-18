@@ -1,6 +1,6 @@
 import { decodeBase32, encodeBase32 } from './base32';
-import { isHotp } from './account';
 import { MigrationPayload as StaticMigrationPayload } from './google-auth-migration.generated.js';
+import { parseOtpAuthUri } from './otpauth';
 import type { OtpAccount, OtpAlgorithm, ParsedOtpAccount } from './types';
 
 export interface ParsedMigration {
@@ -119,15 +119,18 @@ export async function parseGoogleMigrationUri(raw: string): Promise<ParsedMigrat
 export function createGoogleMigrationUri(accounts: OtpAccount[]): string {
   if (!accounts.length) throw new Error('迁移二维码至少需要一个账户');
   const payload = StaticMigrationPayload.create({
-    otpParameters: accounts.map((account) => ({
-      secret: decodeBase32(account.secret),
-      name: account.account,
-      issuer: account.issuer,
-      algorithm: ALGORITHM_CODES[account.algorithm],
-      digits: account.digits === 8 ? 2 : 1,
-      type: isHotp(account) ? 1 : 2,
-      counter: isHotp(account) ? account.counter : 0,
-    })),
+    otpParameters: accounts.map((account) => {
+      const parsed = parseOtpAuthUri(account.otpUri);
+      return {
+        secret: decodeBase32(parsed.secret),
+        name: parsed.account,
+        issuer: parsed.issuer,
+        algorithm: ALGORITHM_CODES[parsed.algorithm],
+        digits: parsed.digits === 8 ? 2 : 1,
+        type: parsed.type === 'hotp' ? 1 : 2,
+        counter: parsed.type === 'hotp' ? parsed.counter : 0,
+      };
+    }),
     version: 1,
     batchSize: 1,
     batchIndex: 0,

@@ -118,7 +118,6 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .import-warning { margin: 0; color: #8a5b24; font-size: 11px; line-height: 1.45; }
 .form-actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; padding-top: 5px; }
 .settings-content { padding: 0 18px 30px; }
-.about-entry { width: 100%; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; margin-top: 12px; border: 0; color: #738078; background: transparent; font-size: 12px; }
 .settings-section { display: grid; gap: 14px; padding: 22px 0; border-bottom: 1px solid #e3e8e4; }
 .section-heading { display: flex; align-items: flex-start; gap: 11px; color: #27583d; }
 .section-heading > div { display: grid; gap: 4px; }

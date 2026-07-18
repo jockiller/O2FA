@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeStoredAccounts } from './account';
+import { parseOtpAuthUri } from './otpauth';
 
 describe('stored OTP account normalization', () => {
   it('upgrades accounts created before OTP types were explicit', () => {
@@ -7,7 +8,9 @@ describe('stored OTP account normalization', () => {
       id: 'legacy', issuer: 'Example', account: 'alice', secret: 'JBSWY3DPEHPK3PXP',
       algorithm: 'SHA1', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
     }]);
-    expect(account).toMatchObject({ type: 'totp', period: 30 });
+    expect(parseOtpAuthUri(account!.otpUri!)).toMatchObject({ type: 'totp', period: 30 });
+    expect(account).not.toHaveProperty('secret');
+    expect(account).not.toHaveProperty('type');
   });
 
   it('preserves a HOTP counter', () => {
@@ -15,7 +18,7 @@ describe('stored OTP account normalization', () => {
       id: 'hotp', type: 'hotp', issuer: 'VPN', account: 'alice', secret: 'JBSWY3DPEHPK3PXP',
       algorithm: 'SHA1', digits: 6, counter: 9, notes: '', keywords: [], createdAt: 1,
     }]);
-    expect(account).toMatchObject({ type: 'hotp', counter: 9 });
+    expect(parseOtpAuthUri(account!.otpUri!)).toMatchObject({ type: 'hotp', counter: 9 });
   });
 
   it('preserves imported custom-field types, Passkeys, and source metadata', () => {

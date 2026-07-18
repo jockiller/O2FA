@@ -159,6 +159,11 @@ class O2faAutofillService : AutofillService() {
     super.onDisconnected()
   }
 
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    if (O2faAutofillStore.lockMode(this) != "never") O2faAutofillStore.lock(this)
+    super.onTaskRemoved(rootIntent)
+  }
+
   override fun onFillRequest(
     request: FillRequest,
     cancellationSignal: CancellationSignal,

@@ -46,10 +46,11 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     initializeO2faSecureStore(this)
+    val newMainSession = O2faAutofillStore.mainProcessStarted(this)
     logAutofillIntent(intent)
     autofillRequestId = intent.getStringExtra(O2faAutofillAuthActivity.EXTRA_REQUEST_ID)
     if (autofillRequestId != null) handler.post(autofillReturnPoll)
-    if (!intent.getBooleanExtra(O2faAutofillAuthActivity.EXTRA_UNLOCK_ONLY, false) && autofillRequestId == null) {
+    if (newMainSession && O2faAutofillStore.lockMode(this) != "never") {
       O2faAutofillStore.resetSession(this)
     }
     if (intent.getBooleanExtra(O2faAutofillAuthActivity.EXTRA_UNLOCK_ONLY, false)) {
@@ -72,6 +73,7 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     handler.removeCallbacksAndMessages(null)
+    if (!isChangingConfigurations) O2faAutofillStore.mainProcessStopped(this)
     super.onDestroy()
   }
 

@@ -34,6 +34,13 @@ class O2faAutofillAuthActivity : Activity() {
         finish()
         return
       }
+      if (O2faAutofillBridge.isCancelled(this@O2faAutofillAuthActivity, requestId)) {
+        // Preserve the return-to-source flag until MainActivity has moved its task away.
+        O2faAutofillBridge.clearCancellation(this@O2faAutofillAuthActivity, requestId)
+        setResult(Activity.RESULT_CANCELED)
+        finish()
+        return
+      }
       val completion = O2faAutofillBridge.completion(this@O2faAutofillAuthActivity, requestId)
       if (completion != null) {
         returnCompletion(completion)

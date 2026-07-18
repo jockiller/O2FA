@@ -324,6 +324,24 @@ fn autofill_complete(
 
 #[cfg(target_os = "android")]
 #[tauri::command]
+fn autofill_cancel(request_id: String) -> Result<(), String> {
+    with_android_secure_store(|env, class, context| {
+        let request_id = jni::objects::JObject::from(env.new_string(request_id)?);
+        env.call_static_method(
+            class,
+            "cancelAutofill",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[
+                jni::objects::JValue::Object(context),
+                jni::objects::JValue::Object(&request_id),
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
 async fn save_download(file_name: String, contents: String) -> Result<String, String> {
     let saved = tauri::async_runtime::spawn_blocking(move || {
         with_android_secure_store(|env, class, context| {
@@ -420,6 +438,12 @@ fn autofill_complete(
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
+fn autofill_cancel(_request_id: String) -> Result<(), String> {
+    Err("Autofill is only available on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
 async fn save_download(_file_name: String, _contents: String) -> Result<String, String> {
     Err("Saving to Downloads is only available on Android".to_string())
 }
@@ -448,7 +472,8 @@ pub fn run() {
             autofill_status,
             open_autofill_settings,
             autofill_pending,
-            autofill_complete
+            autofill_complete,
+            autofill_cancel
         ])
         .run(tauri::generate_context!())
         .expect("error while running O2FA");

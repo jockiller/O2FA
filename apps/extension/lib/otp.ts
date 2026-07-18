@@ -1,6 +1,6 @@
 import { decodeBase32 } from './base32';
-import { isHotp } from './account';
-import type { HotpAccount, OtpAccount, TotpAccount } from './types';
+import { parseOtpAuthUri, replaceHotpCounter } from './otpauth';
+import type { HotpAccount, OtpAccount, ParsedHotpAccount, ParsedOtpAccount, ParsedTotpAccount } from './types';
 
 const HASH_NAMES = {
   SHA1: 'SHA-1',
@@ -8,7 +8,9 @@ const HASH_NAMES = {
   SHA512: 'SHA-512',
 } as const;
 
-type OtpParameters = Pick<OtpAccount, 'secret' | 'algorithm' | 'digits'>;
+type OtpParameters = Pick<ParsedOtpAccount, 'secret' | 'algorithm' | 'digits'>;
+type TotpParameters = OtpParameters & Pick<ParsedTotpAccount, 'period'>;
+type HotpParameters = OtpParameters & Pick<ParsedHotpAccount, 'counter'>;
 
 async function generateCounterCode(account: OtpParameters, counter: number): Promise<string> {
   const message = new ArrayBuffer(8);
@@ -35,27 +37,29 @@ async function generateCounterCode(account: OtpParameters, counter: number): Pro
 }
 
 export function generateTotp(
-  account: Pick<TotpAccount, 'secret' | 'algorithm' | 'digits' | 'period'>,
+  account: TotpParameters,
   now = Date.now(),
 ): Promise<string> {
   return generateCounterCode(account, Math.floor(now / 1000 / account.period));
 }
 
 export function generateHotp(
-  account: Pick<HotpAccount, 'secret' | 'algorithm' | 'digits' | 'counter'>,
+  account: HotpParameters,
 ): Promise<string> {
   return generateCounterCode(account, account.counter);
 }
 
 export function generateOtp(account: OtpAccount, now = Date.now()): Promise<string> {
-  return isHotp(account) ? generateHotp(account) : generateTotp(account, now);
+  const parsed = parseOtpAuthUri(account.otpUri);
+  return parsed.type === 'hotp' ? generateHotp(parsed) : generateTotp(parsed, now);
 }
 
 export function advanceHotp(account: HotpAccount): HotpAccount {
-  if (!Number.isSafeInteger(account.counter) || account.counter < 0 || account.counter >= Number.MAX_SAFE_INTEGER) {
+  const parsed = parseOtpAuthUri(account.otpUri);
+  if (parsed.type !== 'hotp' || !Number.isSafeInteger(parsed.counter) || parsed.counter < 0 || parsed.counter >= Number.MAX_SAFE_INTEGER) {
     throw new Error('invalid-hotp-counter');
   }
-  return { ...account, counter: account.counter + 1 };
+  return { ...account, otpUri: replaceHotpCounter(account.otpUri, parsed.counter + 1) };
 }
 
 export function secondsRemaining(period: number, now = Date.now()): number {

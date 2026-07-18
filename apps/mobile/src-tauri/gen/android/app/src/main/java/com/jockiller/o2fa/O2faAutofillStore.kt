@@ -5,8 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
-import java.nio.charset.StandardCharsets
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -53,12 +56,15 @@ object O2faAutofillStore {
   private const val MANUALLY_LOCKED = "manually_locked"
   private const val SESSION_UNLOCKED = "session_unlocked"
   private const val SESSION_FILE = "o2fa-autofill-session-v1"
+  private const val MAIN_PROCESS_LOCK_FILE = "o2fa-main-process.lock"
   private const val ITERATIONS = 600_000
   private const val KEY_LENGTH = 256
   @Volatile private var sessionUnlocked = false
   private val credentialCacheLock = Any()
   @Volatile private var cachedCredentialPayload: String? = null
   @Volatile private var cachedCredentials: List<O2faAutofillCredential>? = null
+  private var mainProcessLockHandle: RandomAccessFile? = null
+  private var mainProcessLock: FileLock? = null
 
   private fun keyAlias(context: Context) = "${context.packageName}.autofill.v1"
 
@@ -131,6 +137,10 @@ object O2faAutofillStore {
   }
 
   fun isUnlocked(context: Context): Boolean {
+    if (lockMode(context) != "never" && !isMainProcessRunning(context)) {
+      resetSession(context)
+      return false
+    }
     val manuallyLocked = preferences(context).getBoolean(MANUALLY_LOCKED, false)
     readSession(context)?.let { session ->
       if (session) return true
@@ -144,6 +154,78 @@ object O2faAutofillStore {
     sessionUnlocked = false
     writeSession(context, unlocked = false)
     preferences(context).edit().putBoolean(SESSION_UNLOCKED, false).apply()
+  }
+
+  @Synchronized
+  fun mainProcessStarted(context: Context): Boolean {
+    if (mainProcessLock?.isValid == true) return false
+    closeMainProcessLock()
+    return try {
+      val handle = RandomAccessFile(File(context.filesDir, MAIN_PROCESS_LOCK_FILE), "rw")
+      val lock = handle.channel.tryLock()
+      if (lock == null) {
+        handle.close()
+        false
+      } else {
+        mainProcessLockHandle = handle
+        mainProcessLock = lock
+        true
+      }
+    } catch (error: Exception) {
+      android.util.Log.e("O2FA Autofill", "Unable to mark the main process as running", error)
+      false
+    }
+  }
+
+  @Synchronized
+  fun mainProcessStopped(context: Context) {
+    if (lockMode(context) != "never") resetSession(context)
+    closeMainProcessLock()
+  }
+
+  @Synchronized
+  private fun closeMainProcessLock() {
+    try {
+      mainProcessLock?.release()
+    } catch (_: Exception) {
+      // The operating system already releases the lock when the process dies.
+    }
+    try {
+      mainProcessLockHandle?.close()
+    } catch (_: Exception) {
+      // Nothing else can be recovered from a failed close.
+    }
+    mainProcessLock = null
+    mainProcessLockHandle = null
+  }
+
+  private fun isMainProcessRunning(context: Context): Boolean {
+    val handle = try {
+      RandomAccessFile(File(context.filesDir, MAIN_PROCESS_LOCK_FILE), "rw")
+    } catch (_: Exception) {
+      return false
+    }
+    return try {
+      val lock = try {
+        handle.channel.tryLock()
+      } catch (_: OverlappingFileLockException) {
+        return true
+      }
+      if (lock == null) {
+        true
+      } else {
+        lock.release()
+        false
+      }
+    } catch (_: Exception) {
+      false
+    } finally {
+      try {
+        handle.close()
+      } catch (_: Exception) {
+        // The liveness check has already completed.
+      }
+    }
   }
 
   fun lockMode(context: Context): String =

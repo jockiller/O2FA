@@ -111,7 +111,7 @@ function baseAccount(
   login: Record<string, unknown>,
   folders: Map<string, string>,
   now: number,
-): Omit<VaultAccount, 'type'> {
+): VaultAccount {
   const issuer = stringValue(item.name).trim() || 'Imported account';
   const account = stringValue(login.username);
   const uris = jsonObjects(login.uris);
@@ -120,6 +120,7 @@ function baseAccount(
     issuer,
     account,
     password: stringValue(login.password),
+    otpUri: '',
     notes: stringValue(item.notes),
     customFields: customFields(item.fields),
     passkeys: jsonObjects(login.fido2Credentials),
@@ -163,7 +164,7 @@ export function parseBitwardenJson(contents: string, now = Date.now()): Credenti
     const common = baseAccount(item, item.login, folders, now);
     const totp = stringValue(item.login.totp).trim();
     if (!totp) {
-      accounts.push({ ...common, type: 'login', password: common.password ?? '' });
+      accounts.push(common);
       continue;
     }
     try {
@@ -171,12 +172,11 @@ export function parseBitwardenJson(contents: string, now = Date.now()): Credenti
         ? totp
         : rawTotpUri(totp, common.issuer, common.account));
       decodeBase32(parsed.secret);
-      accounts.push({ ...common, ...parsed });
+      accounts.push({ ...common, otpUri: totp.startsWith('otpauth://') ? totp : rawTotpUri(totp, common.issuer, common.account) });
     } catch {
       preservedInvalidTotp += 1;
       accounts.push({
         ...common,
-        type: 'login',
         password: common.password ?? '',
         customFields: [...(common.customFields ?? []), { name: 'Bitwarden TOTP', value: totp }],
       });
@@ -247,10 +247,10 @@ export function parseChromeCsv(contents: string, now = Date.now()): CredentialIm
     const keyword = hostKeyword(value('url'));
     return [{
       id: crypto.randomUUID(),
-      type: 'login',
       issuer,
       account,
       password,
+      otpUri: '',
       notes: value('note'),
       customFields: [],
       passkeys: [],

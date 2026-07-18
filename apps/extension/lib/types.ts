@@ -1,6 +1,5 @@
 export type OtpAlgorithm = 'SHA1' | 'SHA256' | 'SHA512';
 export type OtpType = 'totp' | 'hotp';
-export type AccountType = OtpType | 'login';
 
 export interface AccountCustomField {
   name: string;
@@ -24,11 +23,12 @@ export interface ImportedAccountMetadata {
   passwordHistory?: Array<{ [key: string]: JsonValue }>;
 }
 
-interface VaultAccountBase {
+export interface VaultAccount {
   id: string;
   issuer: string;
   account: string;
   password?: string;
+  otpUri?: string;
   customFields?: AccountCustomField[];
   passkeys?: Array<{ [key: string]: JsonValue }>;
   importMetadata?: ImportedAccountMetadata;
@@ -38,32 +38,28 @@ interface VaultAccountBase {
   deletedAt?: number;
 }
 
-interface OtpAccountBase extends VaultAccountBase {
+export interface OtpAccount extends VaultAccount { otpUri: string }
+export type TotpAccount = OtpAccount;
+export type HotpAccount = OtpAccount;
+export interface PasswordAccount extends VaultAccount { password: string }
+
+interface ParsedOtpAccountBase {
+  issuer: string;
+  account: string;
   secret: string;
   algorithm: OtpAlgorithm;
   digits: 6 | 8;
+  otpUri?: string;
 }
 
-export interface TotpAccount extends OtpAccountBase {
+export interface ParsedTotpAccount extends ParsedOtpAccountBase {
   type: 'totp';
   period: number;
 }
 
-export interface HotpAccount extends OtpAccountBase {
+export interface ParsedHotpAccount extends ParsedOtpAccountBase {
   type: 'hotp';
   counter: number;
 }
 
-export type OtpAccount = TotpAccount | HotpAccount;
-
-export interface PasswordAccount extends VaultAccountBase {
-  type: 'login';
-  password: string;
-}
-
-export type VaultAccount = OtpAccount | PasswordAccount;
-
-type ParsedAccountFields = 'id' | 'createdAt' | 'password' | 'customFields' | 'notes' | 'keywords';
-export type ParsedOtpAccount =
-  | Omit<TotpAccount, ParsedAccountFields>
-  | Omit<HotpAccount, ParsedAccountFields>;
+export type ParsedOtpAccount = ParsedTotpAccount | ParsedHotpAccount;

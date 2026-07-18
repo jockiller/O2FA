@@ -134,6 +134,7 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .inline-icon-button { width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; color: #5d6961; background: transparent; }
 .inline-icon-button:hover { background: #eef2ef; }
 .account-input-actions { grid-template-columns: minmax(0, 1fr) 34px; }
+.otp-uri-actions { grid-template-columns: minmax(0, 1fr) 34px; }
 .generator-view { background: #fff; }
 .generator-tab-content { display: grid; gap: 10px; padding: 14px 16px 20px; }
 .generator-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-bottom: 8px; padding: 3px; border: 1px solid #dce3de; border-radius: 6px; background: #f3f6f4; }

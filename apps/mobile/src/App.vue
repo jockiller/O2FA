@@ -9,13 +9,12 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { getVersion, onBackButtonPress } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { normalizeBase32 } from '../../extension/lib/base32';
 import { isHotp, isOtpAccount } from '../../extension/lib/account';
 import { LANGUAGE_OPTIONS } from '../../extension/lib/locales';
 import { backupVersionFileName, type RemoteBackupFile, type WebDavBackupConfig } from '../../extension/lib/backup';
 import { buildPlaintextExport, plaintextExportFilename } from '../../extension/lib/export';
 import { createGoogleMigrationUri } from '../../extension/lib/migration';
-import { parseOtpImport } from '../../extension/lib/otpauth';
+import { createOtpAuthUri, parseOtpAuthUri, parseOtpImport } from '../../extension/lib/otpauth';
 import { advanceHotp, generateOtp, secondsRemaining } from '../../extension/lib/otp';
 import { createQrDataUrl, decodeQrImage } from '../../extension/lib/qr';
 import {
@@ -23,7 +22,7 @@ import {
   generatePassphrase, generatePassword, generateUsername,
 } from '../../extension/lib/password-generator';
 import { trashDaysRemaining, withoutExpiredTrash } from '../../extension/lib/trash';
-import type { AccountCustomField, AccountType, OtpAccount, ParsedOtpAccount, VaultAccount } from '../../extension/lib/types';
+import type { AccountCustomField, OtpAccount, ParsedOtpAccount, VaultAccount } from '../../extension/lib/types';
 import {
   deleteWebDavBackupFile, downloadWebDavBackupFile, listWebDavBackupFiles, setWebDavFetch, uploadWebDavBackupFile,
 } from '../../extension/lib/webdav';
@@ -152,9 +151,7 @@ let unlistenFocusChanged: (() => void) | undefined;
 const hotpInFlight = new Set<string>();
 
 const form = reactive({
-  type: 'login' as AccountType,
-  issuer: '', account: '', secret: '', algorithm: 'SHA1' as OtpAccount['algorithm'],
-  digits: 6 as OtpAccount['digits'], period: 30, counter: 0, notes: '',
+  issuer: '', account: '', otpUri: '', notes: '',
   keywords: '', password: '', customFields: [] as AccountCustomField[],
 });
 const passwordOptions = reactive({ ...DEFAULT_PASSWORD_OPTIONS, length: 12 });
@@ -166,6 +163,16 @@ const tr = (key: MessageKey, params?: Record<string, string | number>) => transl
 const activeAccounts = computed(() => accounts.value.filter((account) => !account.deletedAt));
 const otpAccounts = computed(() => activeAccounts.value.filter(isOtpAccount));
 const trashedAccounts = computed(() => accounts.value.filter((account) => account.deletedAt));
+
+function otpPeriod(account: OtpAccount): number {
+  const parsed = parseOtpAuthUri(account.otpUri);
+  return parsed.type === 'totp' ? parsed.period : 30;
+}
+
+function otpCounter(account: OtpAccount): number {
+  const parsed = parseOtpAuthUri(account.otpUri);
+  return parsed.type === 'hotp' ? parsed.counter : 0;
+}
 const webdavConfig = computed<WebDavBackupConfig>(() => ({
   provider: 'webdav',
   url: settings.value.webdavUrl.trim().replace(/\/$/, ''),
@@ -254,7 +261,6 @@ async function refreshAutofillStatus() {
 }
 
 async function refreshPendingAutofill() {
-  if (phase.value !== 'ready') return;
   try {
     const raw = await invoke<string | null>('autofill_pending');
     if (!raw) {
@@ -319,6 +325,18 @@ async function completePendingAutofill(associate: boolean) {
 async function fillPendingAccount(account: VaultAccount, associate: boolean) {
   pendingAutofillAccount.value = account;
   await completePendingAutofill(associate);
+}
+
+async function cancelPendingAutofill() {
+  const request = pendingAutofill.value;
+  if (!request) return;
+  try {
+    await invoke('autofill_cancel', { requestId: request.requestId });
+    pendingAutofill.value = undefined;
+    pendingAutofillAccount.value = undefined;
+  } catch (error) {
+    console.error(APP_LOG_PREFIX, 'Unable to cancel Autofill request', logError(error));
+  }
 }
 
 async function openAutofillSettings() {
@@ -418,8 +436,10 @@ watch(view, (next, previous) => {
 
 function importedAccount(value: ParsedOtpAccount): OtpAccount {
   return {
-    ...value,
     id: crypto.randomUUID(),
+    issuer: value.issuer,
+    account: value.account,
+    otpUri: value.otpUri ?? createOtpAuthUri(value),
     notes: '',
     keywords: [],
     password: '',
@@ -432,7 +452,10 @@ async function handleImportedValue(raw: string) {
   const parsed = await parseOtpImport(raw);
   if (parsed.accounts.length === 1) {
     const [account] = parsed.accounts;
-    Object.assign(form, account);
+    Object.assign(form, {
+      ...(!editingId.value ? { issuer: account!.issuer, account: account!.account } : {}),
+      otpUri: account!.otpUri ?? createOtpAuthUri(account!),
+    });
     importWarnings.value = parsed.warnings;
     notify(parsed.warnings[0] ?? tr('qrLoaded'));
     return;
@@ -564,11 +587,9 @@ function resetForm(account?: VaultAccount) {
   editingId.value = account?.id;
   importWarnings.value = [];
   Object.assign(form, account ? {
-    issuer: account.issuer, account: account.account, secret: isOtpAccount(account) ? account.secret : '',
-    type: account.type, algorithm: isOtpAccount(account) ? account.algorithm : 'SHA1', digits: isOtpAccount(account) ? account.digits : 6,
-    period: account.type === 'totp' ? account.period : 30, counter: isHotp(account) ? account.counter : 0, notes: account.notes,
+    issuer: account.issuer, account: account.account, otpUri: account.otpUri, notes: account.notes,
     keywords: account.keywords.join(', '), password: account.password ?? '', customFields: (account.customFields ?? []).map((field) => ({ ...field })),
-  } : { type: 'login', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0, notes: '', keywords: '', password: '', customFields: [] });
+  } : { issuer: '', account: '', otpUri: '', notes: '', keywords: '', password: '', customFields: [] });
   passwordVisible.value = false;
   generatorTarget.value = 'standalone';
   primaryTab.value = 'vault';
@@ -669,10 +690,13 @@ async function persistAccounts(message: MessageKey) {
 }
 
 async function saveAccount() {
-  const secret = form.type === 'login' ? '' : normalizeBase32(form.secret);
-  if (!form.issuer.trim() || !form.account.trim() || (form.type !== 'login' && !secret)) return notify(tr('required'), true);
-  const counter = Number(form.counter);
-  if (form.type === 'hotp' && (!Number.isSafeInteger(counter) || counter < 0)) return notify(tr('invalidCounter'), true);
+  const otpUri = form.otpUri.trim();
+  if (!form.issuer.trim() || !form.account.trim() || (!form.password && !otpUri)) return notify(tr('required'), true);
+  try {
+    if (otpUri) parseOtpAuthUri(otpUri);
+  } catch {
+    return notify(tr('required'), true);
+  }
   const existing = editingId.value ? accounts.value.find((item) => item.id === editingId.value) : undefined;
   const common = {
     id: existing?.id ?? crypto.randomUUID(), issuer: form.issuer.trim(), account: form.account.trim(),
@@ -691,11 +715,7 @@ async function saveAccount() {
     ...(existing?.importMetadata ? { importMetadata: existing.importMetadata } : {}),
     ...(existing?.deletedAt ? { deletedAt: existing.deletedAt } : {}),
   };
-  const next: VaultAccount = form.type === 'login'
-    ? { ...common, type: 'login', password: form.password }
-    : form.type === 'hotp'
-      ? { ...common, secret, algorithm: form.algorithm, digits: form.digits, type: 'hotp', counter }
-      : { ...common, secret, algorithm: form.algorithm, digits: form.digits, type: 'totp', period: Math.max(5, Math.min(300, Number(form.period) || 30)) };
+  const next: VaultAccount = { ...common, otpUri };
   accounts.value = existing ? accounts.value.map((item) => item.id === existing.id ? next : item) : [...accounts.value, next];
   await persistAccounts('accountSaved');
   view.value = 'list';
@@ -703,7 +723,7 @@ async function saveAccount() {
 
 async function copyCode(account: VaultAccount) {
   if (!isOtpAccount(account)) {
-    await writeText(account.password);
+    await writeText(account.password ?? '');
     notify(tr('passwordCopied'));
     return;
   }
@@ -1064,6 +1084,12 @@ function formatBackupDate(createdAt: number): string {
 onMounted(async () => {
   window.addEventListener('popstate', handlePopState);
   unlistenCloseRequested = await getCurrentWindow().onCloseRequested((event) => {
+    const atRoot = view.value === 'list' && primaryTab.value === 'vault' && !hasOverlay();
+    if (pendingAutofill.value && (phase.value !== 'ready' || atRoot)) {
+      event.preventDefault();
+      void cancelPendingAutofill();
+      return;
+    }
     if (phase.value !== 'ready' || (view.value === 'list' && primaryTab.value === 'vault' && !hasOverlay())) return;
     event.preventDefault();
     if (hasOverlay()) closeOverlays();
@@ -1144,10 +1170,10 @@ onBeforeUnmount(() => {
                 <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
               </button>
               <div v-if="isOtpAccount(account) && account.password" class="combined-copy-block">
-                <button class="combined-code" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${secondsRemaining(account.period, tick) / account.period * 100}%` }" /><small v-else>#{{ account.counter }}</small></button>
+                <button class="combined-code" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="!isHotp(account)" :style="{ '--progress': `${secondsRemaining(otpPeriod(account), tick) / otpPeriod(account) * 100}%` }" /><small v-else>#{{ otpCounter(account) }}</small></button>
                 <span class="credential-copy-row"><button type="button" @click="copyUsername(account)"><Clipboard :size="11" />{{ tr('copyUsernameShort') }}</button><button type="button" @click="copyAccountPasswordFromList(account)"><Clipboard :size="11" />{{ tr('copyPasswordShort') }}</button></span>
               </div>
-              <button v-else-if="isOtpAccount(account)" class="code-block" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${secondsRemaining(account.period, tick) / account.period * 100}%` }" /><small v-else class="hotp-counter">#{{ account.counter }}</small></button>
+              <button v-else-if="isOtpAccount(account)" class="code-block" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="!isHotp(account)" :style="{ '--progress': `${secondsRemaining(otpPeriod(account), tick) / otpPeriod(account) * 100}%` }" /><small v-else class="hotp-counter">#{{ otpCounter(account) }}</small></button>
               <div v-else class="credential-copy-block"><button type="button" @click="copyUsername(account)"><Clipboard :size="13" />{{ tr('copyUsernameShort') }}</button><button type="button" :disabled="!account.password" @click="copyCode(account)"><Clipboard :size="13" />{{ tr('copyPasswordShort') }}</button></div>
             </div>
             <div v-if="pendingAutofill" class="account-actions autofill-account-actions">
@@ -1179,12 +1205,7 @@ onBeforeUnmount(() => {
           <p v-if="importWarnings.length" class="import-warning full">{{ importWarnings.join(' · ') }}</p>
           <label class="full">{{ tr('service') }}<input v-model="form.issuer" /></label>
           <label class="full">{{ tr('account') }}<span class="input-with-actions account-input-actions"><input v-model="form.account" /><button type="button" class="inline-icon-button" :aria-label="tr('generateUsername')" @click="openGeneratorTab('username')"><Dices :size="19" /></button></span></label>
-          <label class="full">{{ tr('accountType') }}<select v-model="form.type"><option value="login">{{ tr('passwordOnly') }}</option><option value="totp">TOTP</option><option value="hotp">HOTP</option></select></label>
-          <label v-if="form.type !== 'login'" class="full">{{ tr('secret') }}<input v-model="form.secret" spellcheck="false" autocapitalize="characters" /></label>
-          <label v-if="form.type !== 'login'">{{ tr('algorithm') }}<select v-model="form.algorithm"><option>SHA1</option><option>SHA256</option><option>SHA512</option></select></label>
-          <label v-if="form.type !== 'login'">{{ tr('digits') }}<select v-model.number="form.digits"><option :value="6">6</option><option :value="8">8</option></select></label>
-          <label v-if="form.type === 'totp'">{{ tr('period') }}<input v-model.number="form.period" type="number" min="5" max="300" /></label>
-          <label v-else-if="form.type === 'hotp'">{{ tr('counter') }}<input v-model.number="form.counter" type="number" min="0" max="9007199254740991" /></label>
+          <label class="full">{{ tr('secret') }}<span class="input-with-actions account-input-actions"><input v-model="form.otpUri" spellcheck="false" autocapitalize="none" placeholder="otpauth://totp/..." /><button type="button" class="inline-icon-button" :aria-label="tr('scanQr')" @click="scanQr"><Camera :size="19" /></button></span></label>
           <div class="full account-password-section">
             <label>{{ tr('accountPassword') }}
               <span class="input-with-actions">
@@ -1307,10 +1328,12 @@ onBeforeUnmount(() => {
             <select v-model="settings.language" @change="updateLanguage(settings.language)"><option value="auto">{{ tr('followSystem') }}</option><option v-for="option in LANGUAGE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select>
           </section>
           <section class="settings-section">
-            <div class="section-heading"><RefreshCw :size="21" /><div><strong>{{ tr('checkUpdates') }}</strong><small>{{ tr('currentVersion', { version: appVersion }) }}</small></div></div>
-            <button type="button" class="secondary settings-command" :disabled="updateBusy" @click="checkForUpdates"><RefreshCw :size="17" :class="{ spinning: updateBusy }" />{{ tr(updateBusy ? 'checkingUpdates' : 'checkNow') }}</button>
+            <div class="section-heading"><Info :size="21" /><div><strong>{{ tr('about') }}</strong><small>{{ tr('currentVersion', { version: appVersion }) }}</small></div></div>
+            <div class="command-grid">
+              <button type="button" class="secondary" @click="showAbout = true"><Info :size="17" />{{ tr('about') }}</button>
+              <button type="button" class="secondary" :disabled="updateBusy" @click="checkForUpdates"><RefreshCw :size="17" :class="{ spinning: updateBusy }" />{{ tr(updateBusy ? 'checkingUpdates' : 'checkNow') }}</button>
+            </div>
           </section>
-          <button class="about-entry" type="button" @click="showAbout = true"><Info :size="16" />{{ tr('aboutEntry', { version: appVersion }) }}</button>
         </div>
       </section>
 

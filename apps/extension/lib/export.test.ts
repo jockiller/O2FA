@@ -6,11 +6,7 @@ const account: OtpAccount = {
   id: 'internal-id',
   issuer: 'Example',
   account: 'user@example.com',
-  secret: 'JBSWY3DPEHPK3PXP',
-  type: 'totp',
-  algorithm: 'SHA1',
-  digits: 6,
-  period: 30,
+  otpUri: 'otpauth://totp/Example%3Auser%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA1&digits=6&period=30',
   notes: 'personal',
   customFields: [{ name: 'answer', value: 'value', type: 1 }],
   passkeys: [{ credentialId: 'credential-id', keyValue: 'private-key' }],
@@ -40,5 +36,18 @@ describe('plaintext exports', () => {
 
   it('uses a dated JSON filename', () => {
     expect(plaintextExportFilename(Date.UTC(2026, 6, 17))).toBe('o2fa-plaintext-2026-07-17.json');
+  });
+
+  it('exports reactive account metadata without cloning the proxies', () => {
+    const reactiveAccount: OtpAccount = {
+      ...account,
+      passkeys: [new Proxy({ credentialId: 'proxied-credential' }, {})],
+      importMetadata: new Proxy({ source: 'bitwarden' as const, sourceId: 'proxied-source' }, {}),
+    };
+
+    expect(buildPlaintextExport([reactiveAccount]).accounts[0]).toMatchObject({
+      passkeys: [{ credentialId: 'proxied-credential' }],
+      importMetadata: { source: 'bitwarden', sourceId: 'proxied-source' },
+    });
   });
 });

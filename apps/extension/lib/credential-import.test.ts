@@ -27,12 +27,13 @@ describe('credential file imports', () => {
 
     expect(result.accounts).toHaveLength(1);
     expect(result.accounts[0]).toMatchObject({
-      type: 'totp', issuer: 'Example', account: 'person@example.com', password: 'secret-password',
+      issuer: 'Example', account: 'person@example.com', password: 'secret-password',
       notes: 'Recovery details', keywords: ['accounts.example.com', 'example.com', '192.168.1.10', 'openai auth'],
       customFields: [{ name: 'Question', value: 'Answer', type: 1 }],
       passkeys: [{ credentialId: 'credential', keyValue: 'private-key', rpId: 'example.com' }],
       importMetadata: { source: 'bitwarden', sourceId: 'item-1', folderName: 'Personal', favorite: true },
     });
+    expect(result.accounts[0]!.otpUri).toContain('otpauth://totp/');
     expect(result.accounts[0]!.importMetadata?.passwordHistory).toHaveLength(1);
   });
 
@@ -41,7 +42,7 @@ describe('credential file imports', () => {
       encrypted: false,
       items: [{ type: 1, name: 'Example', fields: [], login: { username: 'user', totp: 'not base32!' } }],
     })).accounts;
-    expect(account?.type).toBe('login');
+    expect(account?.otpUri).toBe('');
     expect(account?.customFields).toContainEqual({ name: 'Bitwarden TOTP', value: 'not base32!' });
   });
 
@@ -52,7 +53,7 @@ describe('credential file imports', () => {
       'line 2"',
     ].join('\n'), 123);
     expect(result.accounts).toEqual([expect.objectContaining({
-      type: 'login', issuer: 'Example, Inc', account: 'user@example.com', password: 'p,a,s,s',
+      issuer: 'Example, Inc', account: 'user@example.com', password: 'p,a,s,s', otpUri: '',
       notes: 'line 1\nline 2', keywords: ['login.example.com'], createdAt: 123,
     })]);
   });

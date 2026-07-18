@@ -25,12 +25,14 @@ describe('Google Authenticator migration', () => {
   it('encodes multiple accounts into one Google Authenticator migration URI', async () => {
     const uri = createGoogleMigrationUri([
       {
-        id: 'one', issuer: 'Example', account: 'alice@example.com', secret: 'JBSWY3DPEE',
-        type: 'totp', algorithm: 'SHA1', digits: 6, period: 30, notes: '', keywords: [], createdAt: 1,
+        id: 'one', issuer: 'Example Login', account: 'alice-login',
+        otpUri: 'otpauth://totp/Example%3Aalice%40example.com?secret=JBSWY3DPEE&issuer=Example&algorithm=SHA1&digits=6&period=30',
+        notes: '', keywords: [], createdAt: 1,
       },
       {
-        id: 'two', issuer: 'Work', account: 'bob@example.com', secret: 'JBSWY3DPEHPK3PXP',
-        type: 'hotp', algorithm: 'SHA256', digits: 8, counter: 17, notes: '', keywords: [], createdAt: 2,
+        id: 'two', issuer: 'Work Login', account: 'bob-login',
+        otpUri: 'otpauth://hotp/Work%3Abob%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Work&algorithm=SHA256&digits=8&counter=17',
+        notes: '', keywords: [], createdAt: 2,
       },
     ]);
 
