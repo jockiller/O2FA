@@ -17,6 +17,7 @@ O2FA es un autenticador de código abierto para navegadores y Android. Guarda la
 - Importación y exportación de QR de migración de Google Authenticator con varias cuentas.
 - Cifrado local mediante contraseña maestra y AES-256-GCM.
 - Desbloqueo en Android mediante la biometría del sistema y Android Keystore.
+- Autocompletado del sistema Android para introducir usuarios y contraseñas en aplicaciones y navegadores compatibles.
 - Copias WebDAV versionadas, copia automática, restauración y eliminación de versiones remotas.
 - Papelera con un plazo de recuperación de siete días.
 - Interfaz en inglés, chino simplificado, japonés, coreano, ruso, español, francés, alemán y portugués de Brasil.
@@ -26,7 +27,7 @@ O2FA es un autenticador de código abierto para navegadores y Android. Guarda la
 | Cliente | Estado | Funciones principales |
 | --- | --- | --- |
 | Extensión para Chrome / Edge / Firefox | Versión preliminar | Asociación con sitios, copia, autocompletado, QR y WebDAV |
-| Aplicación Android | Versión preliminar | Cámara e imágenes, biometría, exportación de archivos, WebDAV y actualizaciones |
+| Aplicación Android | Versión preliminar | Autocompletado del sistema, cámara e imágenes, biometría, exportación de archivos, WebDAV y actualizaciones |
 
 Ambos clientes comparten el mismo modelo de cuentas y formato de copia cifrada. Una copia creada en cualquiera de ellos puede restaurarse en el otro con la misma contraseña maestra.
 

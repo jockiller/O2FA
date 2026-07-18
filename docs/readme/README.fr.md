@@ -17,6 +17,7 @@ O2FA est une application d'authentification open source pour les navigateurs et 
 - Importation et exportation des QR de migration Google Authenticator contenant plusieurs comptes.
 - Chiffrement local par mot de passe principal et AES-256-GCM.
 - Déverrouillage Android avec la biométrie du système et Android Keystore.
+- Remplissage automatique Android des identifiants et mots de passe dans les applications et navigateurs compatibles.
 - Sauvegardes WebDAV versionnées, sauvegarde automatique, restauration et suppression à distance.
 - Corbeille avec possibilité de restauration pendant sept jours.
 - Interface en anglais, chinois simplifié, japonais, coréen, russe, espagnol, français, allemand et portugais du Brésil.
@@ -26,7 +27,7 @@ O2FA est une application d'authentification open source pour les navigateurs et 
 | Client | État | Fonctions principales |
 | --- | --- | --- |
 | Extension Chrome / Edge / Firefox | Version préliminaire | Association aux sites, copie, remplissage, QR et WebDAV |
-| Application Android | Version préliminaire | Caméra et images, biométrie, export de fichiers, WebDAV et mises à jour |
+| Application Android | Version préliminaire | Remplissage automatique système, caméra et images, biométrie, export de fichiers, WebDAV et mises à jour |
 
 Les deux clients utilisent le même modèle de compte et le même format de sauvegarde chiffrée. Une sauvegarde créée sur l'un peut être restaurée sur l'autre avec le même mot de passe principal.
 

@@ -20,6 +20,7 @@ O2FA is an open-source authenticator and personal credential vault for browsers 
 - **Flexible import:** scan the current page, use a camera, select a QR image, enter a Base32 secret, import a Google Authenticator migration QR code, or migrate browser credentials from Bitwarden JSON and Chrome CSV files.
 - **Encrypted local storage:** accounts are protected with a master password and AES-256-GCM.
 - **Android biometrics:** unlock the mobile vault through the system biometric prompt and Android Keystore.
+- **Android system autofill:** enable O2FA as the Android Autofill service to fill usernames and passwords in supported apps and browsers, with vault or biometric authentication when locked.
 - **Versioned WebDAV backups:** create encrypted backups automatically after account changes, then restore or delete individual remote versions.
 - **Portable exports:** standard `otpauth://` QR codes, a Google Authenticator-compatible migration QR, and plaintext JSON with an explicit security warning.
 - **Recoverable deletion:** deleted accounts remain in trash for seven days before permanent removal.
@@ -30,7 +31,7 @@ O2FA is an open-source authenticator and personal credential vault for browsers 
 | Client | Status | Main capabilities |
 | --- | --- | --- |
 | Chrome / Edge / Firefox extension | Development preview | Password and OTP vault, inline autofill, save prompts, QR import/export, WebDAV backup |
-| Android app | Development preview | Camera and image import, biometric unlock, file export, WebDAV backup, update checks |
+| Android app | Development preview | System autofill, camera and image import, biometric unlock, file export, WebDAV backup, update checks |
 
 The two clients use the same account model and encrypted backup format. A backup created by either client can be restored by the other with the same master password.
 
@@ -94,6 +95,10 @@ The browser extension includes the same generator in the account editor and the 
 
 Generated values can be copied, inserted into an O2FA account, or filled into the current page.
 
+### Use Android autofill
+
+Open O2FA Settings, find **Autofill**, and use the button to open Android's Autofill service settings. Select O2FA as the active service. Supported apps and browsers will then offer accounts matched by web domain or application identity. Selecting a credential fills the username and password without submitting the form. If the O2FA vault is locked, Android opens the O2FA authentication screen first; biometric unlock is available when it has been enabled in O2FA.
+
 ### Match websites
 
 Browser matching uses explicit keywords rather than requiring a complete host name. Rules are separated with commas; words inside one rule must all match.
@@ -136,6 +141,7 @@ Accounts in trash are excluded from exports and do not generate codes.
 - The master password is not sent to O2FA, WebDAV, GitHub, or any analytics service.
 - WebDAV credentials remain on the device and are not included in remote backups.
 - Biometric unlock uses the operating system prompt and Android Keystore-backed storage.
+- Android Autofill only releases a selected credential after the O2FA vault or Autofill session is unlocked, and never submits the target form.
 - Browser autofill runs only after an explicit click and never submits a form.
 - Browser save detection runs locally when a sign-in or registration form is submitted; saving or updating the encrypted vault always requires confirmation.
 - “Never expire” stores unlock material on the device and should only be used on a trusted personal device.

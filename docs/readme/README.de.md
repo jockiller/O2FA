@@ -17,6 +17,7 @@ O2FA ist eine quelloffene Authenticator-App für Browser und Android. TOTP- und 
 - Import und Export von Google-Authenticator-Migrationscodes mit mehreren Konten.
 - Lokale Verschlüsselung mit Master-Passwort und AES-256-GCM.
 - Biometrische Entsperrung unter Android über den Systemdialog und Android Keystore.
+- Android-System-Autofill für Benutzernamen und Passwörter in unterstützten Apps und Browsern.
 - Versionierte WebDAV-Sicherungen mit automatischem Upload, Wiederherstellung und Löschen einzelner Remote-Versionen.
 - Papierkorb mit einer Wiederherstellungsfrist von sieben Tagen.
 - Oberfläche in neun Sprachen mit automatischer Browser- oder Systemerkennung.
@@ -26,7 +27,7 @@ O2FA ist eine quelloffene Authenticator-App für Browser und Android. TOTP- und 
 | Client | Status | Wichtigste Funktionen |
 | --- | --- | --- |
 | Chrome-/Edge-/Firefox-Erweiterung | Entwicklungsversion | Website-Zuordnung, Kopieren, Ausfüllen, QR-Import und -Export, WebDAV |
-| Android-App | Entwicklungsversion | Kamera- und Bildimport, Biometrie, Dateiexport, WebDAV, Updateprüfung |
+| Android-App | Entwicklungsversion | System-Autofill, Kamera- und Bildimport, Biometrie, Dateiexport, WebDAV, Updateprüfung |
 
 Beide Clients verwenden dasselbe Kontomodell und Sicherungsformat. Eine Sicherung kann mit demselben Master-Passwort auf der jeweils anderen Plattform wiederhergestellt werden.
 

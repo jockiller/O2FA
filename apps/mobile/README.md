@@ -13,6 +13,12 @@ pnpm mobile:android
 
 Android requires API 28 or newer. Biometric unlock uses the system biometric prompt and stores the master password in the OS credential store backed by Android Keystore; the encrypted vault remains protected with AES-256-GCM.
 
+## Android Autofill
+
+The app provides an Android Autofill service for usernames and passwords. In O2FA, open **Settings > Autofill**, open the system Autofill settings, and select O2FA as the active service. Compatible apps and browsers can then show accounts matched by web domain or application identity.
+
+Selecting a credential fills the detected username and password fields without submitting the form. A locked Autofill session opens the O2FA authentication activity first and supports biometric authentication when biometrics are enabled. Locking O2FA also locks the Autofill session.
+
 Release signing is loaded from `src-tauri/gen/android/app/keystore.properties`, which is ignored by Git. Start from `keystore.properties.example` when configuring a new development machine.
 
 ## Android package variants
