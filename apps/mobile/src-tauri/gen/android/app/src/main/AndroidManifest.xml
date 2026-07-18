@@ -26,6 +26,27 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".O2faAutofillAuthActivity"
+            android:exported="false"
+            android:process=":autofill"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.o2fa_autofill" />
+
+        <service
+            android:name=".O2faAutofillService"
+            android:exported="true"
+            android:process=":autofill"
+            android:label="O2FA"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
+        </service>
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

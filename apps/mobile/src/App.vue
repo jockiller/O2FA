@@ -71,6 +71,13 @@ interface AvailableUpdate {
   name: string;
 }
 
+interface PendingAutofillRequest {
+  requestId: string;
+  webDomain: string;
+  packageName: string;
+  createdAt: number;
+}
+
 async function nativeWebDavFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   const headers = Object.fromEntries(new Headers(init?.headers).entries());
@@ -129,7 +136,11 @@ const generatorTarget = ref<'standalone' | 'username' | 'password'>('standalone'
 const passwordGeneratorType = ref<'password' | 'passphrase'>('password');
 const generatedValue = ref('');
 const generatorError = ref('');
+const autofillStatus = ref<'unsupported' | 'available' | 'enabled'>('available');
+const pendingAutofill = ref<PendingAutofillRequest>();
+const pendingAutofillAccount = ref<VaultAccount>();
 let timer: ReturnType<typeof setInterval> | undefined;
+let autofillPollTimer: ReturnType<typeof setInterval> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let autoBackupTimer: ReturnType<typeof setTimeout> | undefined;
 let autoBackupRunning = false;
@@ -137,13 +148,14 @@ let autoBackupQueued = false;
 let navigationReady = false;
 let applyingHistory = false;
 let unlistenCloseRequested: (() => void) | undefined;
+let unlistenFocusChanged: (() => void) | undefined;
 const hotpInFlight = new Set<string>();
 
 const form = reactive({
   type: 'login' as AccountType,
   issuer: '', account: '', secret: '', algorithm: 'SHA1' as OtpAccount['algorithm'],
   digits: 6 as OtpAccount['digits'], period: 30, counter: 0, notes: '',
-  password: '', customFields: [] as AccountCustomField[],
+  keywords: '', password: '', customFields: [] as AccountCustomField[],
 });
 const passwordOptions = reactive({ ...DEFAULT_PASSWORD_OPTIONS, length: 12 });
 const passphraseOptions = reactive({ ...DEFAULT_PASSPHRASE_OPTIONS });
@@ -209,6 +221,115 @@ async function setLoadedAccounts(value: VaultAccount[]) {
   await refreshCodes();
 }
 
+async function syncAutofill(masterPassword?: string) {
+  const fillable = accounts.value
+    .filter((account) => !account.deletedAt && Boolean(account.account || account.password))
+    .map((account) => ({
+      id: account.id,
+      issuer: account.issuer,
+      account: account.account,
+      password: account.password ?? '',
+      keywords: account.keywords,
+      notes: account.notes,
+    }));
+  try {
+    await invoke('autofill_sync', {
+      accountsJson: JSON.stringify(fillable),
+      masterPassword,
+      lockMode: settings.value.lockMode,
+      biometricEnabled: settings.value.biometricEnabled,
+      language: settings.value.language,
+    });
+  } catch (error) {
+    console.error(APP_LOG_PREFIX, 'Autofill credential synchronization failed', logError(error));
+  }
+}
+
+async function refreshAutofillStatus() {
+  try {
+    autofillStatus.value = await invoke<typeof autofillStatus.value>('autofill_status');
+  } catch {
+    autofillStatus.value = 'unsupported';
+  }
+}
+
+async function refreshPendingAutofill() {
+  if (phase.value !== 'ready') return;
+  try {
+    const raw = await invoke<string | null>('autofill_pending');
+    if (!raw) {
+      pendingAutofill.value = undefined;
+      pendingAutofillAccount.value = undefined;
+      return;
+    }
+    const next = JSON.parse(raw) as PendingAutofillRequest;
+    if (!next.requestId || Date.now() - next.createdAt > 5 * 60 * 1000) return;
+    if (pendingAutofill.value?.requestId !== next.requestId) {
+      pendingAutofillAccount.value = undefined;
+      primaryTab.value = 'vault';
+      view.value = 'list';
+    }
+    pendingAutofill.value = next;
+  } catch (error) {
+    console.error(APP_LOG_PREFIX, 'Unable to read pending Autofill request', logError(error));
+  }
+}
+
+function autofillTarget(request: PendingAutofillRequest): string {
+  return `${request.webDomain || ''} ${request.packageName || ''}`.toLowerCase();
+}
+
+const pendingAutofillAccounts = computed(() => {
+  if (!pendingAutofill.value) return [];
+  const target = autofillTarget(pendingAutofill.value);
+  const score = (account: VaultAccount) => account.keywords.some((keyword) => {
+    const terms = keyword.toLowerCase().split(/\s+/).filter((term) => term.length >= 2);
+    return terms.length > 0 && terms.every((term) => target.includes(term));
+  }) ? 1 : 0;
+  return [...activeAccounts.value].filter((account) => account.account || account.password)
+    .sort((left, right) => score(right) - score(left));
+});
+
+const listAccounts = computed(() => pendingAutofill.value ? pendingAutofillAccounts.value : filteredAccounts.value);
+
+async function completePendingAutofill(associate: boolean) {
+  const request = pendingAutofill.value;
+  const account = pendingAutofillAccount.value;
+  if (!request || !account) return notify(tr('autofillNoAccount'), true);
+  if (associate) {
+    const target = (request.webDomain || request.packageName).trim().toLowerCase();
+    if (target && !account.keywords.some((keyword) => keyword.toLowerCase() === target)) {
+      accounts.value = accounts.value.map((item) => item.id === account.id
+        ? { ...item, keywords: [...item.keywords, target] }
+        : item);
+      await persistAccounts('accountSaved');
+    }
+  }
+  try {
+    await invoke('autofill_complete', { requestId: request.requestId, accountId: account.id, associate });
+    pendingAutofill.value = undefined;
+    pendingAutofillAccount.value = undefined;
+    notify(tr('fillOnly'));
+  } catch (error) {
+    console.error(APP_LOG_PREFIX, 'Unable to complete Autofill request', logError(error));
+    notify(tr('autofillNoAccount'), true);
+  }
+}
+
+async function fillPendingAccount(account: VaultAccount, associate: boolean) {
+  pendingAutofillAccount.value = account;
+  await completePendingAutofill(associate);
+}
+
+async function openAutofillSettings() {
+  try {
+    await invoke('open_autofill_settings');
+  } catch (error) {
+    console.error(APP_LOG_PREFIX, 'Unable to open Android Autofill settings', logError(error));
+    notify(tr('autofillOpenFailed'), true);
+  }
+}
+
 async function initialize() {
   appVersion.value = await getVersion();
   settings.value = await loadSettings();
@@ -223,6 +344,7 @@ async function initialize() {
     const rememberedAccounts = await restoreRememberedVault();
     if (rememberedAccounts) {
       await setLoadedAccounts(rememberedAccounts);
+      await syncAutofill();
       phase.value = 'ready';
       view.value = 'list';
       resetNavigation();
@@ -385,6 +507,7 @@ async function submitAuth() {
       await setLoadedAccounts(await unlockVault(password.value));
     }
     await setRememberedUnlock(settings.value.lockMode === 'never');
+    await syncAutofill(password.value);
     password.value = '';
     passwordConfirm.value = '';
     phase.value = 'ready';
@@ -406,6 +529,7 @@ async function unlockWithBiometrics() {
     const savedPassword = await biometricPassword();
     await setLoadedAccounts(await unlockVault(savedPassword));
     await setRememberedUnlock(settings.value.lockMode === 'never');
+    await syncAutofill(savedPassword);
     phase.value = 'ready';
     view.value = 'list';
     primaryTab.value = 'vault';
@@ -424,6 +548,9 @@ async function lock() {
   autoBackupQueued = false;
   await setRememberedUnlock(false);
   lockVault();
+  await invoke('autofill_lock').catch((error) => {
+    console.error(APP_LOG_PREFIX, 'Unable to lock Autofill session', logError(error));
+  });
   accounts.value = [];
   codes.value = {};
   view.value = 'list';
@@ -440,8 +567,8 @@ function resetForm(account?: VaultAccount) {
     issuer: account.issuer, account: account.account, secret: isOtpAccount(account) ? account.secret : '',
     type: account.type, algorithm: isOtpAccount(account) ? account.algorithm : 'SHA1', digits: isOtpAccount(account) ? account.digits : 6,
     period: account.type === 'totp' ? account.period : 30, counter: isHotp(account) ? account.counter : 0, notes: account.notes,
-    password: account.password ?? '', customFields: (account.customFields ?? []).map((field) => ({ ...field })),
-  } : { type: 'login', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0, notes: '', password: '', customFields: [] });
+    keywords: account.keywords.join(', '), password: account.password ?? '', customFields: (account.customFields ?? []).map((field) => ({ ...field })),
+  } : { type: 'login', issuer: '', account: '', secret: '', algorithm: 'SHA1', digits: 6, period: 30, counter: 0, notes: '', keywords: '', password: '', customFields: [] });
   passwordVisible.value = false;
   generatorTarget.value = 'standalone';
   primaryTab.value = 'vault';
@@ -535,6 +662,7 @@ async function copyAccountPasswordFromList(account: VaultAccount) {
 
 async function persistAccounts(message: MessageKey) {
   await saveAccounts(accounts.value);
+  await syncAutofill();
   await refreshCodes();
   notify(tr(message));
   scheduleAutoBackup();
@@ -548,7 +676,9 @@ async function saveAccount() {
   const existing = editingId.value ? accounts.value.find((item) => item.id === editingId.value) : undefined;
   const common = {
     id: existing?.id ?? crypto.randomUUID(), issuer: form.issuer.trim(), account: form.account.trim(),
-    notes: form.notes.trim(), keywords: existing?.keywords ?? [], createdAt: existing?.createdAt ?? Date.now(),
+    notes: form.notes.trim(),
+    keywords: form.keywords.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+    createdAt: existing?.createdAt ?? Date.now(),
     password: form.password,
     customFields: form.customFields
       .map((field) => ({ name: field.name.trim(), value: field.value }))
@@ -620,6 +750,7 @@ async function updateLockMode(lockMode: LockMode) {
     await setRememberedUnlock(lockMode === 'never');
     settings.value = { ...settings.value, lockMode };
     await saveSettings(settings.value);
+    await syncAutofill();
     notify(tr('saved'));
   } catch {
     notify(tr('lockPolicyFailed'), true);
@@ -635,6 +766,7 @@ async function setBiometric(enabled: boolean) {
   try { await disableBiometric(); } catch { /* Already absent is equivalent to disabled. */ }
   settings.value = { ...settings.value, biometricEnabled: false, biometricBackend: '' };
   await saveSettings(settings.value);
+  await syncAutofill();
   notify(tr('saved'));
 }
 
@@ -649,6 +781,7 @@ async function confirmBiometric() {
     console.info(APP_LOG_PREFIX, 'Biometric helper completed');
     settings.value = { ...settings.value, biometricEnabled: true, biometricBackend: 'android-keystore-v1' };
     await saveSettings(settings.value);
+    await syncAutofill(biometricPasswordInput.value);
     console.info(APP_LOG_PREFIX, 'Biometric enabled state persisted');
     biometricPasswordInput.value = '';
     showBiometricPassword.value = false;
@@ -861,10 +994,12 @@ async function confirmRestoreBackup() {
   backupBusy.value = true;
   try {
     const contents = await downloadWebDavBackupFile(webdavConfig.value, restoreBackup.value.name);
-    await setLoadedAccounts(await importEncryptedVault(contents, restorePassword.value));
+    const restoredWithPassword = restorePassword.value;
+    await setLoadedAccounts(await importEncryptedVault(contents, restoredWithPassword));
     await rememberRemoteBackup(restoreBackup.value.name, restoreBackup.value.createdAt);
     automaticBackupPrompt.value = false;
     await setRememberedUnlock(settings.value.lockMode === 'never');
+    await syncAutofill(restoredWithPassword);
     restoreBackup.value = undefined;
     restorePassword.value = '';
     notify(tr('backupRestored'));
@@ -928,17 +1063,26 @@ onMounted(async () => {
     if (hasOverlay()) closeOverlays();
     else goBack();
   });
+  unlistenFocusChanged = await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+    if (focused) void refreshAutofillStatus();
+  });
   await initialize();
+  await refreshAutofillStatus();
+  await refreshPendingAutofill();
   timer = setInterval(() => { if (phase.value === 'ready') void refreshCodes(); }, 1000);
+  autofillPollTimer = setInterval(() => { void refreshPendingAutofill(); }, 500);
 });
 onBeforeUnmount(() => {
   unlistenCloseRequested?.();
+  unlistenFocusChanged?.();
   window.removeEventListener('popstate', handlePopState);
   clearInterval(timer);
+  clearInterval(autofillPollTimer);
   clearTimeout(toastTimer);
   clearTimeout(autoBackupTimer);
   autoBackupQueued = false;
   lockVault();
+  if (settings.value.lockMode !== 'never') void invoke('autofill_lock');
 });
 </script>
 
@@ -970,6 +1114,12 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
+      <section v-if="pendingAutofill" class="autofill-request-banner">
+        <div class="autofill-request-copy">
+          <strong>{{ tr('autofillRequest') }}</strong>
+          <small>{{ tr('autofillSource', { source: pendingAutofill.webDomain || pendingAutofill.packageName }) }}</small>
+        </div>
+      </section>
       <section v-if="primaryTab === 'vault' && view === 'list'" key="list" class="main-view tab-view">
         <header class="topbar">
           <button class="brand-mini" type="button" :aria-label="tr('about')" @click="showAbout = true"><img src="/icons/icon-128.png" alt="" /><strong>O2FA</strong></button>
@@ -980,10 +1130,10 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div class="search-box"><Search :size="17" /><input v-model="search" :placeholder="tr('search')" /><button v-if="search" @click="search = ''"><X :size="15" /></button></div>
-        <div v-if="filteredAccounts.length" class="account-list">
-          <article v-for="account in filteredAccounts" :key="account.id" class="account-row">
+        <div v-if="listAccounts.length" class="account-list">
+          <article v-for="account in listAccounts" :key="account.id" class="account-row">
             <div class="account-main">
-              <button class="account-identity" type="button" :aria-label="tr('edit')" @click="resetForm(account)">
+              <button class="account-identity" type="button" :aria-label="tr(pendingAutofill ? 'autofillRequest' : 'edit')" @click="pendingAutofill ? pendingAutofillAccount = account : resetForm(account)">
                 <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
                 <span class="account-copy"><strong>{{ account.issuer }}</strong><small>{{ account.account }}</small></span>
               </button>
@@ -994,7 +1144,11 @@ onBeforeUnmount(() => {
               <button v-else-if="isOtpAccount(account)" class="code-block" type="button" :aria-label="tr('copy')" @click="copyCode(account)"><b>{{ codes[account.id] ?? '------' }}</b><i v-if="account.type === 'totp'" :style="{ '--progress': `${secondsRemaining(account.period, tick) / account.period * 100}%` }" /><small v-else class="hotp-counter">#{{ account.counter }}</small></button>
               <div v-else class="credential-copy-block"><button type="button" @click="copyUsername(account)"><Clipboard :size="13" />{{ tr('copyUsernameShort') }}</button><button type="button" :disabled="!account.password" @click="copyCode(account)"><Clipboard :size="13" />{{ tr('copyPasswordShort') }}</button></div>
             </div>
-            <div class="account-actions" :class="{ 'login-actions': !isOtpAccount(account) }">
+            <div v-if="pendingAutofill" class="account-actions autofill-account-actions">
+              <button type="button" @click="fillPendingAccount(account, false)">{{ tr('fillOnly') }}</button>
+              <button type="button" class="primary" @click="fillPendingAccount(account, true)">{{ tr('associateFill') }}</button>
+            </div>
+            <div v-else class="account-actions" :class="{ 'login-actions': !isOtpAccount(account) }">
               <button v-if="isOtpAccount(account)" @click="copyCode(account)"><Clipboard :size="15" />{{ tr('copy') }}</button>
               <button @click="resetForm(account)"><Pencil :size="15" />{{ tr('edit') }}</button>
             </div>
@@ -1043,6 +1197,7 @@ onBeforeUnmount(() => {
               <button type="button" class="icon-button danger-icon" :aria-label="tr('removeField')" @click="removeCustomField(index)"><Trash2 :size="17" /></button>
             </div>
           </div>
+          <label class="full">{{ tr('matchRules') }}<input v-model="form.keywords" :placeholder="tr('matchRulesPlaceholder')" /><small>{{ tr('matchRulesHelp') }}</small></label>
           <label class="full">{{ tr('notes') }}<textarea v-model="form.notes" rows="3"></textarea></label>
           <div class="form-actions full">
             <button v-if="editingId" type="button" class="danger" @click="deleting = accounts.find(item => item.id === editingId)"><Trash2 :size="17" />{{ tr('delete') }}</button>
@@ -1102,6 +1257,13 @@ onBeforeUnmount(() => {
             <div v-if="!biometricReady" class="notice">{{ tr('biometricUnavailable') }}</div>
             <button v-else type="button" class="secondary settings-command" :disabled="biometricBusy" @click="setBiometric(!settings.biometricEnabled)">
               <Fingerprint :size="18" />{{ tr(settings.biometricEnabled ? 'disableBiometric' : 'enableBiometric') }}
+            </button>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><KeyRound :size="21" /><div><strong>{{ tr('autofill') }}</strong><small>{{ tr('autofillDesc') }}</small></div></div>
+            <div class="notice" :class="{ success: autofillStatus === 'enabled' }">{{ tr(autofillStatus === 'enabled' ? 'autofillEnabled' : autofillStatus === 'unsupported' ? 'autofillUnsupported' : 'autofillDisabled') }}</div>
+            <button v-if="autofillStatus !== 'unsupported'" type="button" class="secondary settings-command" @click="openAutofillSettings">
+              <ExternalLink :size="18" />{{ tr(autofillStatus === 'enabled' ? 'manageAutofill' : 'enableAutofill') }}
             </button>
           </section>
           <section class="settings-section">

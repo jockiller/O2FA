@@ -4,16 +4,20 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import android.view.autofill.AutofillManager
+import android.net.Uri
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
@@ -84,6 +88,47 @@ object O2faSecureStore {
   fun remove(context: Context) {
     context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
     KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEY_ALIAS)
+  }
+
+  @JvmStatic
+  fun syncAutofill(
+    context: Context,
+    accountsJson: String,
+    masterPassword: String?,
+    lockMode: String,
+    biometricEnabled: Boolean,
+    language: String,
+  ) {
+    O2faAutofillStore.sync(context, accountsJson, masterPassword, lockMode, biometricEnabled, language)
+  }
+
+  @JvmStatic
+  fun lockAutofill(context: Context) {
+    O2faAutofillStore.lock(context)
+  }
+
+  @JvmStatic
+  fun autofillStatus(context: Context): String {
+    val manager = context.getSystemService(AutofillManager::class.java)
+    if (manager == null || !manager.isAutofillSupported) return "unsupported"
+    return if (manager.hasEnabledAutofillServices()) "enabled" else "available"
+  }
+
+  @JvmStatic
+  fun openAutofillSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+      data = Uri.parse("package:${context.packageName}")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+  }
+
+  @JvmStatic
+  fun pendingAutofill(context: Context): String? = O2faAutofillBridge.pending(context)
+
+  @JvmStatic
+  fun completeAutofill(context: Context, requestId: String, accountId: String, associate: Boolean) {
+    O2faAutofillBridge.complete(context, requestId, accountId, associate)
   }
 
   @JvmStatic
