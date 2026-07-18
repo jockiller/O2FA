@@ -32,12 +32,14 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Upload,
   X,
   Zap,
 } from 'lucide-vue-next';
 import { browser } from 'wxt/browser';
 import { fillLoginInPage, fillOtpInPage, inspectAccountPage, type FillResult } from '../../lib/autofill';
 import { buildPlaintextExport, plaintextExportFilename } from '../../lib/export';
+import { parseBitwardenJson, parseChromeCsv } from '../../lib/credential-import';
 import { resolveLocale, translate, type TranslationKey, type TranslationParams } from '../../lib/i18n';
 import { LANGUAGE_OPTIONS } from '../../lib/locales';
 import { isHotp, isOtpAccount } from '../../lib/account';
@@ -80,7 +82,7 @@ import {
 } from '../../lib/vault';
 
 type Phase = 'boot' | 'setup' | 'locked' | 'ready';
-type View = 'list' | 'account' | 'bulk' | 'trash';
+type View = 'list' | 'account' | 'bulk' | 'credential-import' | 'trash';
 type PrimaryTab = 'vault' | 'generator' | 'settings';
 type Modal = 'none' | 'about' | 'camera' | 'export' | 'plaintext-export' | 'delete' | 'backup-restore' | 'backup-delete';
 const POPUP_STATE_KEY = 'o2fa.popupState';
@@ -111,6 +113,9 @@ const exportImage = ref('');
 const pendingAccounts = ref<ParsedOtpAccount[]>([]);
 const pendingWarnings = ref<string[]>([]);
 const pendingKeyword = ref('');
+const pendingCredentialAccounts = ref<VaultAccount[]>([]);
+const pendingCredentialWarnings = ref<string[]>([]);
+const pendingCredentialSource = ref<'bitwarden' | 'chrome'>('bitwarden');
 const passwordVisible = ref(false);
 const generatorMode = ref<'username' | 'password'>('password');
 const generatorTarget = ref<'standalone' | 'username' | 'password'>('standalone');
@@ -129,6 +134,8 @@ const selectedBackupVersion = ref('');
 const deletingBackupVersion = ref('');
 const automaticBackupPrompt = ref(false);
 const fileInput = ref<HTMLInputElement>();
+const bitwardenFileInput = ref<HTMLInputElement>();
+const chromeFileInput = ref<HTMLInputElement>();
 const videoElement = ref<HTMLVideoElement>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let clockTimer: ReturnType<typeof setInterval> | undefined;
@@ -206,6 +213,16 @@ const filteredAccounts = computed(() =>
     .filter((account) => matchesSearch(account, search.value))
     .sort((a, b) => matchScore(b, page.value) - matchScore(a, page.value) || a.issuer.localeCompare(b.issuer)),
 );
+const accountGroups = computed(() => {
+  if (search.value.trim() || !page.value) return [{ id: 'results', label: '', accounts: filteredAccounts.value }];
+  const matched = filteredAccounts.value.filter((account) => matchScore(account, page.value) > 0);
+  if (!matched.length) return [{ id: 'all', label: '', accounts: filteredAccounts.value }];
+  const unmatched = filteredAccounts.value.filter((account) => matchScore(account, page.value) === 0);
+  return [
+    { id: 'matched', label: tr('list.matchedCurrentSite', { host: page.value.hostname }), accounts: matched },
+    ...(unmatched.length ? [{ id: 'unmatched', label: tr('list.otherAccounts'), accounts: unmatched }] : []),
+  ];
+});
 const passwordCharacterTypesSelected = computed(() => (
   passwordGeneratorType.value === 'passphrase'
   || passwordOptions.uppercase || passwordOptions.lowercase || passwordOptions.numbers || passwordOptions.special
@@ -345,6 +362,10 @@ const errorTranslations: Record<string, TranslationKey> = {
   '迁移二维码缺少账户数据': 'error.missingMigrationAccounts',
   '无法解析迁移二维码中的账户数据': 'error.parseMigrationFailed',
   '迁移二维码中没有可导入的 OTP 账户': 'error.noImportableAccounts',
+  'invalid-bitwarden-json': 'error.invalidBitwardenJson',
+  'encrypted-bitwarden-export': 'error.encryptedBitwardenExport',
+  'invalid-chrome-csv': 'error.invalidChromeCsv',
+  'no-importable-credentials': 'error.noImportableCredentials',
 };
 
 function localizedError(error: unknown, fallback: TranslationKey): string {
@@ -356,6 +377,10 @@ function localizedError(error: unknown, fallback: TranslationKey): string {
 }
 
 function localizedWarning(warning: string): string {
+  const importedSkipped = warning.match(/^skipped:(\d+)$/);
+  if (importedSkipped) return tr('import.skippedUnsupported', { count: Number(importedSkipped[1]) });
+  const invalidTotp = warning.match(/^preserved-invalid-totp:(\d+)$/);
+  if (invalidTotp) return tr('import.preservedInvalidTotp', { count: Number(invalidTotp[1]) });
   const skipped = warning.match(/^已跳过 (\d+) 个不受支持的账户/);
   if (skipped) return tr('migration.skippedUnsupported', { count: Number(skipped[1]) });
   const batch = warning.match(/^这是迁移二维码的第 (\d+)\/(\d+) 批/);
@@ -561,6 +586,89 @@ async function importFile(event: Event) {
   }
 }
 
+function chooseCredentialFile(source: 'bitwarden' | 'chrome') {
+  (source === 'bitwarden' ? bitwardenFileInput.value : chromeFileInput.value)?.click();
+}
+
+async function importCredentialFile(event: Event, source: 'bitwarden' | 'chrome') {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  settingsBusy.value = `import:${source}`;
+  try {
+    const contents = await file.text();
+    const result = source === 'bitwarden' ? parseBitwardenJson(contents) : parseChromeCsv(contents);
+    pendingCredentialAccounts.value = result.accounts;
+    pendingCredentialWarnings.value = result.warnings;
+    pendingCredentialSource.value = source;
+    primaryTab.value = 'vault';
+    view.value = 'credential-import';
+  } catch (error) {
+    notify(localizedError(error, 'toast.credentialImportFailed'), 'error');
+  } finally {
+    input.value = '';
+    settingsBusy.value = '';
+  }
+}
+
+function importIdentity(account: VaultAccount): string {
+  const source = account.importMetadata?.source;
+  const sourceId = account.importMetadata?.sourceId;
+  if (source && sourceId) return `${source}:${sourceId}`;
+  return [source ?? '', account.type, account.issuer, account.account, account.password ?? '', account.keywords.join(',')].join('\u0000');
+}
+
+async function saveImportedCredentials() {
+  busy.value = true;
+  try {
+    const identities = new Set(accounts.value.map(importIdentity));
+    const existingBySource = new Map<string, VaultAccount>(accounts.value.flatMap((account) => {
+      const source = account.importMetadata?.source;
+      const sourceId = account.importMetadata?.sourceId;
+      return source && sourceId && !account.deletedAt ? [[`${source}:${sourceId}`, account] as const] : [];
+    }));
+    const secrets = new Set(accounts.value.filter(isOtpAccount).map((account) => account.secret));
+    const additions: VaultAccount[] = [];
+    const updates = new Map<string, VaultAccount>();
+    let duplicates = 0;
+    for (const account of pendingCredentialAccounts.value) {
+      const identity = importIdentity(account);
+      const existingSource = account.importMetadata?.sourceId ? existingBySource.get(identity) : undefined;
+      if (existingSource) {
+        updates.set(existingSource.id, {
+          ...account,
+          id: existingSource.id,
+          createdAt: existingSource.createdAt,
+        });
+        continue;
+      }
+      if (identities.has(identity) || (isOtpAccount(account) && secrets.has(account.secret))) {
+        duplicates += 1;
+        continue;
+      }
+      identities.add(identity);
+      if (isOtpAccount(account)) secrets.add(account.secret);
+      additions.push(account);
+    }
+    if (!additions.length && !updates.size) throw new Error(tr('toast.allAccountsExist'));
+    accounts.value = [
+      ...accounts.value.map((account) => updates.get(account.id) ?? account),
+      ...additions,
+    ];
+    await saveAccounts(accounts.value);
+    await refreshCodes();
+    goToList();
+    notify(tr(duplicates ? 'toast.accountsImportedWithSkipped' : 'toast.accountsImported', {
+      count: additions.length + updates.size,
+      skipped: duplicates,
+    }));
+  } catch (error) {
+    notify(localizedError(error, 'toast.credentialImportFailed'), 'error');
+  } finally {
+    busy.value = false;
+  }
+}
+
 function requestStandaloneImagePicker() {
   if (!standaloneImageImport || standalonePickerRequested || phase.value !== 'ready') return;
   standalonePickerRequested = true;
@@ -637,8 +745,14 @@ async function saveAccount() {
       keywords: addForm.keywords.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
       password: addForm.password,
       customFields: addForm.customFields
-        .map((field) => ({ name: field.name.trim(), value: field.value }))
+        .map((field) => ({
+          name: field.name.trim(),
+          value: field.value,
+          ...(Number.isInteger(field.type) ? { type: field.type } : {}),
+        }))
         .filter((field) => field.name || field.value),
+      passkeys: existing?.passkeys ?? [],
+      ...(existing?.importMetadata ? { importMetadata: existing.importMetadata } : {}),
       createdAt: existing?.createdAt ?? Date.now(),
       ...(existing?.deletedAt ? { deletedAt: existing.deletedAt } : {}),
     };
@@ -1157,6 +1271,8 @@ function goToList() {
   pendingAccounts.value = [];
   pendingWarnings.value = [];
   pendingKeyword.value = '';
+  pendingCredentialAccounts.value = [];
+  pendingCredentialWarnings.value = [];
   deletingAccount.value = undefined;
   generatorTarget.value = 'standalone';
 }
@@ -1247,6 +1363,17 @@ onBeforeUnmount(() => {
             </div>
             <p v-else class="backup-manager-empty">{{ tr('backup.noVersions') }}</p>
           </div>
+        </section>
+
+        <section class="popup-settings-section import-settings">
+          <div class="popup-section-heading"><Upload :size="18" /><div><strong>{{ tr('import.credentialsTitle') }}</strong><small>{{ tr('import.credentialsDescription') }}</small></div></div>
+          <div class="settings-notice"><Lock :size="15" />{{ tr('import.localOnly') }}</div>
+          <div class="settings-actions import-actions">
+            <button class="secondary" :disabled="phase !== 'ready' || Boolean(settingsBusy)" @click="chooseCredentialFile('bitwarden')"><FileJson :size="15" />{{ tr('import.bitwardenButton') }}</button>
+            <button class="secondary" :disabled="phase !== 'ready' || Boolean(settingsBusy)" @click="chooseCredentialFile('chrome')"><Upload :size="15" />{{ tr('import.chromeButton') }}</button>
+          </div>
+          <input ref="bitwardenFileInput" class="visually-hidden" type="file" accept=".json,application/json" @change="importCredentialFile($event, 'bitwarden')" />
+          <input ref="chromeFileInput" class="visually-hidden" type="file" accept=".csv,text/csv" @change="importCredentialFile($event, 'chrome')" />
         </section>
 
         <section class="popup-settings-section export-settings">
@@ -1356,6 +1483,27 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
+    <section v-else-if="view === 'credential-import'" key="credential-import" class="page-view">
+      <header class="page-header">
+        <button class="icon-button" :aria-label="tr('common.cancel')" @click="goToList"><ChevronLeft :size="19" /></button>
+        <div class="page-header-copy"><h2>{{ tr('import.previewTitle') }}</h2><p>{{ tr('import.previewDescription', { count: pendingCredentialAccounts.length, source: pendingCredentialSource === 'bitwarden' ? 'Bitwarden' : 'Chrome' }) }}</p></div>
+      </header>
+      <div class="page-content bulk-page-content">
+        <div class="settings-notice"><ShieldCheck :size="15" />{{ tr('import.preservationSummary', {
+          fields: pendingCredentialAccounts.reduce((count, account) => count + (account.customFields?.length ?? 0), 0),
+          passkeys: pendingCredentialAccounts.reduce((count, account) => count + (account.passkeys?.length ?? 0), 0),
+        }) }}</div>
+        <div v-if="pendingCredentialWarnings.length" class="warning"><AlertTriangle :size="17" /><span>{{ pendingCredentialWarnings.map(localizedWarning).join(locale === 'zh-CN' ? '；' : '; ') }}</span></div>
+        <div class="bulk-list">
+          <div v-for="account in pendingCredentialAccounts" :key="account.id" class="bulk-account">
+            <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
+            <span><strong>{{ account.issuer }}</strong><small>{{ account.account || tr('import.noUsername') }}</small></span>
+          </div>
+        </div>
+        <div class="page-actions"><button class="secondary" @click="goToList">{{ tr('common.cancel') }}</button><button class="primary" :disabled="busy" @click="saveImportedCredentials"><Check :size="16" />{{ tr('import.confirmCredentials', { count: pendingCredentialAccounts.length }) }}</button></div>
+      </div>
+    </section>
+
     <section v-else-if="view === 'trash'" key="trash" class="page-view">
         <header class="page-header">
           <button class="icon-button" :aria-label="tr('nav.backToAccounts')" @click="goToList"><ChevronLeft :size="19" /></button>
@@ -1433,8 +1581,10 @@ onBeforeUnmount(() => {
           <button v-if="search" class="clear-search" :aria-label="tr('list.clearSearch')" @click="search = ''"><X :size="15" /></button>
         </div>
 
-        <section v-if="filteredAccounts.length" class="account-list">
-          <article v-for="account in filteredAccounts" :key="account.id" class="account-row" :class="{ matched: matchScore(account, page) > 0 }">
+        <section v-if="filteredAccounts.length" class="account-list" :class="{ grouped: accountGroups.some((group) => group.label) }">
+          <div v-for="group in accountGroups" :key="group.id" class="account-group">
+            <div v-if="group.label" class="account-group-heading"><strong>{{ group.label }}</strong><span>{{ group.accounts.length }}</span></div>
+          <article v-for="account in group.accounts" :key="account.id" class="account-row" :class="{ matched: matchScore(account, page) > 0 }">
             <div class="account-main">
               <button class="account-identity" type="button" :title="tr('account.edit')" :aria-label="tr('account.edit')" @click="editAccount(account)">
                 <span class="service-avatar">{{ account.issuer.slice(0, 1).toUpperCase() }}</span>
@@ -1460,6 +1610,7 @@ onBeforeUnmount(() => {
               <button :title="tr('account.edit')" :aria-label="tr('account.edit')" @click="editAccount(account)"><Pencil :size="15" /></button>
             </div>
           </article>
+          </div>
         </section>
 
         <section v-else class="empty-state">

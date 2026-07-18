@@ -12,6 +12,9 @@ const account: OtpAccount = {
   digits: 6,
   period: 30,
   notes: 'personal',
+  customFields: [{ name: 'answer', value: 'value', type: 1 }],
+  passkeys: [{ credentialId: 'credential-id', keyValue: 'private-key' }],
+  importMetadata: { source: 'bitwarden', sourceId: 'source-id' },
   keywords: ['example'],
   createdAt: 123,
 };
@@ -27,6 +30,11 @@ describe('plaintext exports', () => {
     expect(exported.accounts).toHaveLength(1);
     expect(exported.accounts[0]).not.toHaveProperty('id');
     expect(exported.accounts[0]).not.toHaveProperty('createdAt');
+    expect(exported.accounts[0]).toMatchObject({
+      customFields: [{ name: 'answer', value: 'value', type: 1 }],
+      passkeys: [{ credentialId: 'credential-id', keyValue: 'private-key' }],
+      importMetadata: { source: 'bitwarden', sourceId: 'source-id' },
+    });
     expect(exported.accounts[0]!.otpauthUri).toContain('otpauth://totp/Example%3Auser%40example.com');
   });
 

@@ -9,7 +9,7 @@ export default defineConfig({
       name: 'O2FA',
       description: '__MSG_extensionDescription__',
       default_locale: 'en',
-      version: '0.1.3',
+      version: '0.1.4',
       permissions: ['activeTab', 'scripting', 'storage', 'tabs'],
       host_permissions: ['https://*/*', 'http://*/*'],
       ...(browser !== 'firefox' && extensionKey ? { key: extensionKey } : {}),

@@ -17,7 +17,7 @@ O2FA is an open-source authenticator and personal credential vault for browsers 
 - **Inline browser autofill:** O2FA marks a suitable sign-in field once, lists matching accounts in a movable panel, and fills usernames, passwords, or verification codes after an explicit click.
 - **Save and update prompts:** after a login or registration form is submitted, O2FA can offer to save a new credential or update an existing password.
 - **Credential generator:** create random-word usernames, configurable 12-character passwords by default, or multi-word passphrases.
-- **Flexible import:** scan the current page, use a camera, select a QR image, enter a Base32 secret, or import a Google Authenticator migration QR code.
+- **Flexible import:** scan the current page, use a camera, select a QR image, enter a Base32 secret, import a Google Authenticator migration QR code, or migrate browser credentials from Bitwarden JSON and Chrome CSV files.
 - **Encrypted local storage:** accounts are protected with a master password and AES-256-GCM.
 - **Android biometrics:** unlock the mobile vault through the system biometric prompt and Android Keystore.
 - **Versioned WebDAV backups:** create encrypted backups automatically after account changes, then restore or delete individual remote versions.
@@ -83,6 +83,8 @@ Set a master password the first time O2FA opens. The password is never uploaded 
 O2FA accepts standard `otpauth://totp/` and `otpauth://hotp/` QR codes. Accounts can also be entered manually with a Base32 secret. HOTP counters advance after a successful copy or browser autofill and are persisted immediately.
 
 Google Authenticator migration QR codes may contain multiple TOTP and HOTP accounts. O2FA imports and exports both types in the same migration payload.
+
+The browser extension can also import unencrypted Bitwarden JSON and Chrome password CSV exports from Settings. Files are parsed locally and shown for confirmation before the encrypted vault is changed. Bitwarden notes, custom fields, URI metadata, password history, and exported Passkey credentials are retained. Passkey use is not implemented yet, but imported credential material remains encrypted in backups and plaintext exports for future migration.
 
 An account may contain only a username and password, only a verification code, or both. Notes and custom key-value fields can hold recovery codes, security answers, and other account-specific information.
 
@@ -150,6 +152,8 @@ No authenticator replaces account recovery codes. Keep recovery codes offline an
 - Configurable TOTP periods
 - Persistent HOTP counters
 - O2FA encrypted vault backups
+- Bitwarden unencrypted JSON password exports
+- Chrome password CSV exports
 
 Steam Guard and vendor-specific OTP formats are not currently supported.
 

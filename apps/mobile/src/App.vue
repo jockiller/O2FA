@@ -681,8 +681,14 @@ async function saveAccount() {
     createdAt: existing?.createdAt ?? Date.now(),
     password: form.password,
     customFields: form.customFields
-      .map((field) => ({ name: field.name.trim(), value: field.value }))
+      .map((field) => ({
+        name: field.name.trim(),
+        value: field.value,
+        ...(Number.isInteger(field.type) ? { type: field.type } : {}),
+      }))
       .filter((field) => field.name || field.value),
+    passkeys: existing?.passkeys ?? [],
+    ...(existing?.importMetadata ? { importMetadata: existing.importMetadata } : {}),
     ...(existing?.deletedAt ? { deletedAt: existing.deletedAt } : {}),
   };
   const next: VaultAccount = form.type === 'login'

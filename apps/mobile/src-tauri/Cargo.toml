@@ -1,6 +1,6 @@
 [package]
 name = "o2fa-mobile"
-version = "0.1.3"
+version = "0.1.4"
 description = "O2FA mobile authenticator"
 authors = ["O2FA"]
 edition = "2021"

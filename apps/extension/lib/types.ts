@@ -5,6 +5,23 @@ export type AccountType = OtpType | 'login';
 export interface AccountCustomField {
   name: string;
   value: string;
+  type?: number;
+}
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export interface ImportedAccountMetadata {
+  source: 'bitwarden' | 'chrome';
+  sourceId?: string;
+  folderId?: string;
+  folderName?: string;
+  favorite?: boolean;
+  reprompt?: number;
+  creationDate?: string;
+  revisionDate?: string;
+  collectionIds?: string[];
+  uris?: Array<{ [key: string]: JsonValue }>;
+  passwordHistory?: Array<{ [key: string]: JsonValue }>;
 }
 
 interface VaultAccountBase {
@@ -13,6 +30,8 @@ interface VaultAccountBase {
   account: string;
   password?: string;
   customFields?: AccountCustomField[];
+  passkeys?: Array<{ [key: string]: JsonValue }>;
+  importMetadata?: ImportedAccountMetadata;
   notes: string;
   keywords: string[];
   createdAt: number;

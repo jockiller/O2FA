@@ -1,12 +1,14 @@
 import { toOtpAuthUri } from './otpauth';
 import { isHotp, isOtpAccount } from './account';
-import type { AccountCustomField, OtpAccount, VaultAccount } from './types';
+import type { AccountCustomField, ImportedAccountMetadata, JsonValue, OtpAccount, VaultAccount } from './types';
 
 interface PlaintextExportAccountBase {
   issuer: string;
   account: string;
   password: string;
   customFields: AccountCustomField[];
+  passkeys: Array<{ [key: string]: JsonValue }>;
+  importMetadata?: ImportedAccountMetadata;
   notes: string;
   keywords: string[];
   otpauthUri?: string;
@@ -36,6 +38,8 @@ export function buildPlaintextExport(accounts: VaultAccount[], now = Date.now())
         account: account.account,
         password: account.password ?? '',
         customFields: (account.customFields ?? []).map((field) => ({ ...field })),
+        passkeys: (account.passkeys ?? []).map((passkey) => structuredClone(passkey)),
+        ...(account.importMetadata ? { importMetadata: structuredClone(account.importMetadata) } : {}),
         notes: account.notes,
         keywords: [...account.keywords],
       };

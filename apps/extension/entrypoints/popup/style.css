@@ -50,6 +50,11 @@ input:focus, select:focus, textarea:focus { border-color: #317652; box-shadow: 0
 .search-box input { min-height: 0; padding: 0; border: 0; box-shadow: none; background: transparent; font-size: 13px; }
 .clear-search { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 4px; color: #68756d; background: transparent; }
 .account-list { display: grid; gap: 6px; padding: 0 15px 15px; }
+.account-list.grouped { gap: 14px; }
+.account-group { display: grid; gap: 6px; }
+.account-group-heading { display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 2px; color: #5e6b63; }
+.account-group-heading strong { overflow: hidden; font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.account-group-heading span { min-width: 21px; height: 18px; padding: 0 6px; border: 1px solid #dce3de; border-radius: 8px; color: #66736b; font-size: 9px; line-height: 16px; text-align: center; background: #f5f8f6; }
 .account-row { overflow: hidden; border: 1px solid #dce2dd; border-radius: 7px; background: #fff; }
 .account-row.matched { border-left: 3px solid #2a7950; }
 .account-main { width: 100%; min-height: 58px; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 0; color: inherit; text-align: left; background: transparent; }

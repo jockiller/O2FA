@@ -17,4 +17,19 @@ describe('stored OTP account normalization', () => {
     }]);
     expect(account).toMatchObject({ type: 'hotp', counter: 9 });
   });
+
+  it('preserves imported custom-field types, Passkeys, and source metadata', () => {
+    const [account] = normalizeStoredAccounts([{
+      id: 'imported', type: 'login', issuer: 'Example', account: 'alice', password: 'password',
+      notes: 'note', keywords: ['example.com'], createdAt: 1,
+      customFields: [{ name: 'Question', value: 'Answer', type: 1 }],
+      passkeys: [{ credentialId: 'credential', keyValue: 'private-key', discoverable: true }],
+      importMetadata: { source: 'bitwarden', sourceId: 'source-id', favorite: true },
+    }]);
+    expect(account).toMatchObject({
+      customFields: [{ name: 'Question', value: 'Answer', type: 1 }],
+      passkeys: [{ credentialId: 'credential', keyValue: 'private-key', discoverable: true }],
+      importMetadata: { source: 'bitwarden', sourceId: 'source-id', favorite: true },
+    });
+  });
 });
